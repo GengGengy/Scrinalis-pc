@@ -52,8 +52,7 @@ export interface InvitationRow { id: string; org: string; orgKey: string; from: 
 export interface SpaceRow { name: string; spaceKey: string; type: string; pages: number; updated: string; starred: boolean; desc: string; archived?: boolean; }
 export interface PageRow { id: string; title: string; status: 'draft' | 'review' | 'published'; creator: string; updated: string; words: number; version: number; breadcrumb: string[]; }
 export interface VersionRow { v: number; author: string; date: string; note: string; delta: string; current?: boolean; }
-export interface CommentRow { id: string; author: string; initial: string; time: string; body: string; state: 'open' | 'resolved'; anchor: string; }
-export interface AttachmentRow { id: string; name: string; type: string; size: string; by: string; time: string; version: string; refs: number; }
+export interface CommentRow { id: string; author: string; authorUserId: string; initial: string; time: string; body: string; anchor: string; }  // v2.5：无已解决状态；authorUserId 供「作者本人或系统管理员可删」判定
 export interface MemberRow { userId: string; name: string; email: string; role: string; status: string; initial: string; }
 export interface GroupRow { name: string; members: number; system: boolean; desc: string; }
 export interface NotificationRow { id: string; type: string; actor: string; text: string; time: string; unread: boolean; }
@@ -147,16 +146,11 @@ export class DemoData {
   ];
 
   readonly comments: CommentRow[] = [
-    { id: 'c1', author: '王敏', initial: '王', time: '12 分钟前', body: '这里需要补充一下 @陈静 那边的排期。', state: 'open', anchor: '发布流程' },
-    { id: 'c2', author: '陈静', initial: '陈', time: '昨天 17:40', body: '排期已经确认，见下方链接。', state: 'open', anchor: '排期' },
-    { id: 'c3', author: '林雨', initial: '林', time: '11-28 11:20', body: '术语已按术语表统一。', state: 'resolved', anchor: '' },
+    { id: 'c1', author: '王敏', authorUserId: 'u-wangmin', initial: '王', time: '12 分钟前', body: '这里需要补充一下 @陈静 那边的排期。', anchor: '发布流程' },
+    { id: 'c2', author: '陈静', authorUserId: 'u-chenjing', initial: '陈', time: '昨天 17:40', body: '排期已经确认，见下方链接。', anchor: '排期' },
+    { id: 'c3', author: '林雨', authorUserId: DEMO.userId, initial: '林', time: '11-28 11:20', body: '术语已按术语表统一。', anchor: '' },
   ];
 
-  readonly attachments: AttachmentRow[] = [
-    { id: 'att-1', name: '发布流程图.png', type: '图片', size: '1.2 MB', by: '王敏', time: '12-01 16:40', version: 'v2', refs: 2 },
-    { id: 'att-2', name: '需求评审记录.docx', type: '文档', size: '384 KB', by: '陈静', time: '11-28 10:12', version: 'v1', refs: 1 },
-    { id: 'att-3', name: '接口约定.md', type: '文本', size: '12 KB', by: '林雨', time: '11-26 09:05', version: 'v3', refs: 0 },
-  ];
 
   readonly members: MemberRow[] = [
     { userId: 'u-linyu', name: '林雨', email: 'linyu@acme.example', role: 'Admin', status: '正常', initial: '林' },

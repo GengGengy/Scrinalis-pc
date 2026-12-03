@@ -13,7 +13,7 @@ import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
-  Attachment, AuditEntry, Comment, ConflictPayload, CursorPage, DraftSummary,
+  AuditEntry, Comment, ConflictPayload, CursorPage, DraftSummary,
   Group, InvitationItem, Label, MeInfo, Member, NotificationItem, Org,
   PageDetail, PageSummary, PageVersion, RecentItem, RequestOptions,
   SearchHit, SpaceDetail, SpaceSummary, SysAdminRow, SysOrgRow, SysOverview,
@@ -120,13 +120,23 @@ export class ApiClient {
   /* ------------------------------------------------------------- 3.8.6 评论 / 附件 / 版本 */
   listComments(pageId: string) { return this.get<CursorPage<Comment>>(`/pages/${pageId}/comments`); }
   addComment(pageId: string, body: { body: string; anchorText?: string }, idempotencyKey: string) { return this.post<Comment>(`/pages/${pageId}/comments`, body, { idempotencyKey, silent: true }); }
-  resolveComment(pageId: string, commentId: string, resolved: boolean) { return this.put<Comment>(`/pages/${pageId}/comments/${commentId}`, { state: resolved ? 'resolved' : 'open' }); }
   deleteComment(pageId: string, commentId: string) { return this.delete<void>(`/pages/${pageId}/comments/${commentId}`); }
 
-  attachmentInit(pageId: string, body: { fileName: string; sizeBytes: number; contentType: string }) { return this.post<{ uploadUrl: string; uploadId: string; chunkSize: number }>(`/pages/${pageId}/attachments/init`, body, { silent: true }); }
-  attachmentComplete(pageId: string, body: { uploadId: string }) { return this.post<Attachment>(`/pages/${pageId}/attachments/complete`, body); }
-  listAttachments(pageId: string) { return this.get<CursorPage<Attachment>>(`/pages/${pageId}/attachments`); }
-  deleteAttachment(pageId: string, attachmentId: string) { return this.delete<void>(`/pages/${pageId}/attachments/${attachmentId}`); }
+  // v2.5：附件管理/分片上传已从前端移除（保留 02 §3.8.6 为后端演进参考）；编辑器直传用下方 uploadFile
+
+  /**
+   * 编辑器内直传（multipart）：POST /attachments/upload。
+   * 后端实现见 Scrinalis-server Program.cs（返回 { url, fileName, fileId }）。
+   * FormData 由 Angular 自动补 multipart boundary，勿手动设置 Content-Type。
+   */
+  uploadFile(file: File) {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return this.http.request<{ url: string; fileName: string; fileId: string }>('POST', `${this.base}/attachments/upload`, {
+      body: form,
+      withCredentials: true,
+    });
+  }
 
   listVersions(pageId: string) { return this.get<CursorPage<PageVersion>>(`/pages/${pageId}/versions`); }
   versionDiff(pageId: string, from: number, to: number) { return this.get<{ blocks: unknown[]; oversized: boolean; taskId?: string }>(`/pages/${pageId}/versions/diff`, { query: { from, to } }); }

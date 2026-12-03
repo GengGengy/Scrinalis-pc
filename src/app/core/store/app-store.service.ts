@@ -25,7 +25,7 @@ import { ApiClient } from '../api/api-client.service';
 import { normalizeHttpError } from '../api/api.interceptor';
 import { ApiError } from '../api/api-types';
 import {
-  AttachmentRow, AuditRow, CommentRow, DemoData, DraftRow, GroupRow, InvitationRow,
+  AuditRow, CommentRow, DemoData, DraftRow, GroupRow, InvitationRow,
   LabelRow, MemberRow, NotificationRow, OrgInfo, PageRow, RecentRow, SearchRow,
   SpaceRow, SysAdminRow, SysAuditRow, SysOrg, SysUserRow, TemplateRow, TrashRow, TreeNode,
   VersionRow,
@@ -79,7 +79,7 @@ export class AppStore {
   readonly page = signal<PageRow>({ ...this.demo.page }); // TODO(api-seed)：live 改由 api.pageDetail(pageId) 填充
   readonly versions = signal<VersionRow[]>(this.demo.versions.map((v) => ({ ...v })));
   readonly comments = signal<CommentRow[]>(this.demo.comments.map((c) => ({ ...c }))); // TODO(api-seed)：live 改由 api.listComments(pageId) 填充
-  readonly attachments = signal<AttachmentRow[]>(this.demo.attachments.map((a) => ({ ...a }))); // TODO(api-seed)：live 改由 api.listAttachments(pageId) 填充
+  // v2.5：附件管理已移除，编辑器上传走 uploadEditorFile（无附件列表）
 
   /* ------------------------------------------------------- 工作台集合 */
   readonly recents = signal<RecentRow[]>(this.demo.recents.map((r) => ({ ...r })));
@@ -454,60 +454,68 @@ export class AppStore {
   }
 
   /* ------------------------------------------------------------- 评论 */
-  async addComment(pageId: string, body: string, anchorText: string): Promise<boolean> {
-    if (!body.trim()) { this.ui.toast('评论内容不能为空', 'error'); return false; }
-    return this.act('comments', async () => {
-      if (!this.isMock) await firstValueFrom(this.api.addComment(pageId, { body, anchorText }, uuid()));
+  /** 发表评论（anchorText 非空即行内评论，关联正文锚点）。返回评论 id（锚点 mark 用），失败返回 null。 */
+  async addComment(pageId: string, body: string, anchorText: string): Promise<string | null> {
+    if (!body.trim()) { this.ui.toast('评论内容不能为空', 'error'); return null; }
+    const commentId = uuid();
+    const ok = await this.act('comments', async () => {
+      if (!this.isMock) await firstValueFrom(this.api.addComment(pageId, { body, anchorText }, commentId));
       this.comments.update((list) => [...list, {
-        id: uuid(), author: this.me().name, initial: this.me().initial,
-        time: nowLabel(), body, state: 'open', anchor: anchorText,
+        id: commentId, author: this.me().name, authorUserId: this.me().userId, initial: this.me().initial,
+        time: nowLabel(), body, anchor: anchorText,
       }]);
-    }).then((ok) => {
-      if (ok) this.ui.toast('评论已添加', 'success');
-      return ok;
     });
+    if (ok) this.ui.toast('评论已添加', 'success');
+    return ok ? commentId : null;
   }
 
-  async toggleCommentResolved(pageId: string, commentId: string): Promise<void> {
+  /**
+   * 删除评论：仅「评论作者本人」或「平台系统管理员」可删（前端预检；服务端同规则强校验，08 §7）。
+   * mock 本地移除；live DELETE /pages/{pageId}/comments/{commentId}。
+   */
+  async deleteComment(pageId: string, commentId: string): Promise<boolean> {
     const c = this.comments().find((x) => x.id === commentId);
-    if (!c) return;
-    const next = c.state === 'open';
-    if (!this.isMock) this.api.resolveComment(pageId, commentId, next).subscribe({ error: () => undefined });
-    this.comments.update((list) => list.map((x) => (x.id === commentId ? { ...x, state: next ? 'resolved' : 'open' } : x)));
-    this.ui.toast(next ? '评论已解决' : '评论已重新打开', 'success');
+    if (!c) return false;
+    if (c.authorUserId !== this.me().userId && !this.me().isSystemAdmin) {
+      this.ui.toast('只有评论作者或系统管理员可以删除评论', 'error');
+      return false;
+    }
+    await this.act('comments', async () => {
+      if (!this.isMock) await firstValueFrom(this.api.deleteComment(pageId, commentId));
+      this.comments.update((list) => list.filter((x) => x.id !== commentId));
+    });
+    this.ui.toast('评论已删除', 'success');
+    return true;
   }
 
   /* ------------------------------------------------------------- 附件 */
-  async uploadAttachment(pageId: string, file: { name: string; sizeLabel: string; type: string }): Promise<boolean> {
-    const mb = parseFloat(file.sizeLabel);
-    if (file.sizeLabel.endsWith('GB') || mb > 100) {
-      this.ui.toast('单文件上限 100MB（UPLOAD_TOO_LARGE）', 'error');
-      return false;
-    }
-    return this.act('attachments', async () => {
-      if (!this.isMock) {
-        const init = await firstValueFrom(this.api.attachmentInit(pageId, { fileName: file.name, sizeBytes: 0, contentType: file.type }));
-        await firstValueFrom(this.api.attachmentComplete(pageId, { uploadId: init.uploadId }));
-      }
-      this.attachments.update((list) => [...list, {
-        id: uuid(), name: file.name, type: file.type, size: file.sizeLabel,
-        by: this.me().name, time: nowLabel(), version: 'v1', refs: 0,
-      }]);
-    }).then((ok) => {
-      if (ok) this.ui.toast(`「${file.name}」上传成功`, 'success');
-      return ok;
-    });
-  }
+  /** 附件管理功能已按需求移除：编辑器图片/附件一律走 uploadEditorFile 直传（02 §3.8.6 分片契约保留在后端文档）。 */
 
-  async deleteAttachment(pageId: string, attachmentId: string): Promise<boolean> {
-    const a = this.attachments().find((x) => x.id === attachmentId);
-    return this.act('attachments', async () => {
-      if (!this.isMock) await firstValueFrom(this.api.deleteAttachment(pageId, attachmentId));
-      this.attachments.update((list) => list.filter((x) => x.id !== attachmentId));
-    }).then((ok) => {
-      if (ok) this.ui.toast(`已删除「${a?.name ?? '附件'}」`, 'success');
-      return ok;
-    });
+  /**
+   * 编辑器内直传（图片 / 文件插入）：
+   * mock → 本地 blob URL 模拟；live → POST /attachments/upload（multipart，见后端 Program.cs）。
+   * 图片以 <img> 直接内联展示（点击全屏），文件以 download 链接插入。失败返回 null。
+   */
+  async uploadEditorFile(pageId: string, file: File): Promise<{ url: string; fileName: string } | null> {
+    if (file.size > 100 * 1024 * 1024) {
+      this.ui.toast('单文件上限 100MB（UPLOAD_TOO_LARGE）', 'error');
+      return null;
+    }
+    let url: string;
+    try {
+      if (!this.isMock) {
+        const res = await firstValueFrom(this.api.uploadFile(file));
+        url = res.url;
+      } else {
+        // 演示模式：本地 objectURL 即可直接预览/渲染
+        await new Promise((r) => setTimeout(r, 350)); // mockLatency 感知
+        url = URL.createObjectURL(file);
+      }
+    } catch {
+      this.ui.toast('上传失败（INTERNAL），请重试', 'error');
+      return null;
+    }
+    return { url, fileName: file.name };
   }
 
   /* ------------------------------------------------------------- 收藏 / 最近 */

@@ -42,7 +42,7 @@ export const routes: Routes = [
   { path: 'o/:orgKey/spaces/:spaceKey/pages/:pageId/edit', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.PageEditPage), data: { routeNo: 17 } },
   { path: 'o/:orgKey/spaces/:spaceKey/pages/:pageId/history', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.PageHistoryPage), data: { routeNo: 18 } },
   { path: 'o/:orgKey/spaces/:spaceKey/pages/:pageId/history/compare', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.PageComparePage), data: { routeNo: 19 } },
-  { path: 'o/:orgKey/spaces/:spaceKey/pages/:pageId/attachments', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.AttachmentsPage), data: { routeNo: 20 } },
+  // #20 附件管理页已移除：图片直接内联正文（点击全屏），文件一律 download 链接（编辑器内插入）
   { path: 'o/:orgKey/spaces/:spaceKey/pages/:pageId/restrictions', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.PageRestrictionsPage), data: { routeNo: 21 } },
   { path: 'o/:orgKey/spaces/:spaceKey/permissions', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.SpacePermissionsPage), data: { routeNo: 22 } },
   { path: 'o/:orgKey/spaces/:spaceKey/settings', canActivate: [authGuard], loadComponent: () => import('./features/space.pages').then((m) => m.SpaceSettingsPage), data: { routeNo: 23 } },

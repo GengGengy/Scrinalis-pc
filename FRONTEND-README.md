@@ -245,7 +245,7 @@ ApiClient（core/api）──▶ 拦截器：注入 Bearer、401 单飞刷新、
 | `core/demo-data.ts` | `TODO(api)` | 联调收尾整体删除 |
 | `features/auth.pages.ts` | `TODO(api)` ×2 | 注册接口调用；欢迎页组织列表接 `GET /me/orgs` |
 | `features/settings.pages.ts` | `TODO(api)` | 头像改走附件上传 + `avatarUrl` |
-| `features/space.pages.ts` | `TODO(api/editor)` ×3 | TipTap 3.x 接入（依赖已装）、真实块 JSON 保存、409 blockDiff 渲染 |
+| `features/space.pages.ts` | `TODO(api)` | 行内评论 live 存储（`POST /pages/{id}/comments` anchorText 契约已对齐）；编辑器已全功能（表格/任务列表/图片内联+全屏/文件下载/对齐/文字色/字号字体/上下标/高亮/提示框/状态/折叠/目录/Include/页面链接），上传已接 `POST /attachments/upload` |
 
 ### 5.3 联调顺序（按纵向切片，每片可独立验收）
 
@@ -287,7 +287,7 @@ ApiClient（core/api）──▶ 拦截器：注入 Bearer、401 单飞刷新、
 
 ## 8. 已知取舍（上线前完成）
 
-1. **编辑器**：contenteditable 占位，TipTap 3.x 待接入（`TODO(api/editor)`，依赖已装）。
+1. **编辑器**：TipTap 3.x 全功能已交付（含图片上传内联、文件 download 链接、行内评论锚点查看态）。上传已接真实端点 `POST /attachments/upload`（mock 模式用本地 objectURL）。
 2. **页面树拖拽**：待接 Angular CDK DragDrop（§3.3 四条约束）。
 3. **i18n**：文案为中文字面量，`zh-CN.json` 抽取待做（语言选择框已预留）。
 4. **文档同步**：本轮前端把「邮箱验证页」合并进注册页（路由 #3 删除、编号不复用），03/02 文档的路由计数（56→55）待下一轮收敛。

@@ -47,6 +47,42 @@ const ICON_PATHS: Record<string, string> = {
   send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/>',
   filter: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
   drag: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
+  /* ---- 编辑器工具栏（feather 风格，stroke 1.8，viewBox 24）---- */
+  'tb-bold': '<path d="M7 4h6.5a3.5 3.5 0 0 1 0 7H7zM7 11h7.5a3.5 3.5 0 0 1 0 7H7z"/>',
+  'tb-italic': '<line x1="18" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="6" y2="20"/><line x1="14.5" y1="4" x2="9.5" y2="20"/>',
+  'tb-underline': '<path d="M6 4v6a6 6 0 0 0 12 0V4"/><path d="M5 20h14"/>',
+  'tb-strike': '<path d="M17 5h-7a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H6"/><path d="M4 12h16"/>',
+  'tb-code': '<path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/>',
+  'tb-code-block': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 10l-2 2 2 2M15 10l2 2-2 2"/>',
+  'tb-sup': '<path d="M13 20l-7-9M6 20l7-9"/><path d="M16.5 7h4.5l-4.5 5h4.5"/>',
+  'tb-sub': '<path d="M13 5l-7 9M6 5l7 9"/><path d="M16.5 16h4.5l-4.5 5h4.5"/>',
+  'tb-clear': '<path d="M12 4l7 7-6.5 6.5a2 2 0 0 1-2.8 0L5 12.7a2 2 0 0 1 0-2.8z"/><path d="M6 21h13"/>',
+  'tb-list-ul': '<line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  'tb-list-ol': '<line x1="10" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="10" y1="18" x2="20" y2="18"/><path d="M4 5h1.5v4M3 10.5h3M3 16h3l-3 3.5h3"/>',
+  'tb-task': '<rect x="3" y="4" width="7" height="7" rx="1.5"/><path d="M5 7.5l1.5 1.5L9 6"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><path d="M14 6.5h7M14 17.5h7"/>',
+  'tb-quote': '<path d="M11 6H6v5h4c0 3-1 4.7-3.5 5.5"/><path d="M19 6h-5v5h4c0 3-1 4.7-3.5 5.5"/>',
+  'tb-align-left': '<path d="M4 6h16M4 12h10M4 18h16"/>',
+  'tb-align-center': '<path d="M4 6h16M7 12h10M4 18h16"/>',
+  'tb-align-right': '<path d="M4 6h16M10 12h10M4 18h16"/>',
+  'tb-align-justify': '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  'tb-indent': '<path d="M4 6h16M10 12h10M10 18h10"/><path d="M7 9l3 3-3 3"/>',
+  'tb-outdent': '<path d="M4 6h16M10 12h10M10 18h10"/><path d="M10 9l-3 3 3 3"/>',
+  'tb-link': '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.6"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12.2 19"/>',
+  'tb-image': '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
+  'tb-table': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M9 9.5V20M15 9.5V20M3 14.8h18"/>',
+  'tb-hr': '<path d="M3 12h18"/><path d="M9 5h6M9 19h6"/>',
+  'tb-callout': '<path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M12 8.5v3M12 13.5h.01"/>',
+  'tb-status': '<circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="3.5"/>',
+  'tb-details': '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9l2.5 2.5L8 14M13 14h4M13 10h4"/>',
+  'tb-toc': '<path d="M4 6h9M4 12h9M4 18h9"/><path d="M16.5 6h3.5M16.5 12h3.5M16.5 18h3.5"/>',
+  'tb-include': '<rect x="3" y="4" width="18" height="6.5" rx="1.5"/><rect x="3" y="13.5" width="18" height="6.5" rx="1.5"/><path d="M12 10.5v3"/>',
+  'tb-undo': '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  'tb-redo': '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
+  'tb-color': '<path d="M6 15l5-11 5 11M8 10.5h6"/><rect x="4" y="19" width="16" height="2.6" rx="1" fill="currentColor" stroke="none"/>',
+  'tb-highlight': '<path d="M13 3l5 5-8 8H5v-5z"/><path d="M4 21h16"/>',
+  'tb-font': '<path d="M5 19l6-15 6 15M7.5 13.5h7"/><path d="M17 4h4"/>',
+  'tb-plus-row': '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 8v8M8 12h8"/>',
+  'tb-attach': '<path d="M21 12l-8.5 8.5a5 5 0 0 1-7-7L13 5a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7"/>',
 };
 
 @Component({
@@ -193,5 +229,27 @@ export class BannerComponent {
 })
 export class ModalComponent {
   readonly wide = input<boolean>(false);
+  readonly closed = output<void>();
+}
+
+/**
+ * 全屏看图（lightbox）：正文图片点击后进入全屏浏览（深色遮罩 + 居中大图 + 原始尺寸说明）。
+ * 点击遮罩 / 图片 / 关闭按钮或按 Esc 关闭。
+ */
+@Component({
+  selector: 'scr-lightbox',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(document:keydown.escape)': 'closed.emit()' },
+  template: `
+    <div class="lightbox-backdrop" (click)="closed.emit()" role="dialog" aria-modal="true" aria-label="图片全屏浏览">
+      <img [src]="src()" [alt]="alt()" (click)="closed.emit()" />
+      <button type="button" class="lightbox-close" aria-label="关闭全屏浏览" (click)="closed.emit()">✕</button>
+    </div>
+  `,
+})
+export class LightboxComponent {
+  readonly src = input.required<string>();
+  readonly alt = input<string>('');
   readonly closed = output<void>();
 }

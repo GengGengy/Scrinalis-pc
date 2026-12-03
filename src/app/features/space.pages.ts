@@ -5,11 +5,22 @@
  * 数据层：页面一律读 AppStore 信号 + 调 AppStore 动作
  *（成功/失败 toast 由 Store 统一给出，页面不重复提示、不手改数组）；
  * 列表用 sliceState()/sliceError() 呈现 loading / error / empty 三态。
- * // TODO(api/editor): 接入 TipTap 3.x StarterKit（依赖已安装）
+ * // TODO(api/editor): 图片/附件 live 模式接入附件上传流程（POST /attachments）
  * ============================================================================= */
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal, AfterViewInit, DestroyRef, ElementRef, viewChild} from '@angular/core';
+import { Editor, Node, Mark, mergeAttributes } from '@tiptap/core';
+import { StarterKit } from '@tiptap/starter-kit';
+import { Link } from '@tiptap/extension-link';
+import { TaskList, TaskItem } from '@tiptap/extension-list';
+import { Table, TableRow, TableHeader, TableCell } from '@tiptap/extension-table';
+import { Image as TipTapImage } from '@tiptap/extension-image';
+import { TextAlign } from '@tiptap/extension-text-align';
+import { TextStyle, Color, FontFamily, FontSize } from '@tiptap/extension-text-style';
+import { Highlight } from '@tiptap/extension-highlight';
+import { Subscript } from '@tiptap/extension-subscript';
+import { Superscript } from '@tiptap/extension-superscript';
 import { Router, RouterLink } from '@angular/router';
-import { AppStore } from '../core/store/app-store.service';
+import { AppStore, uuid } from '../core/store/app-store.service';
 import { DemoData } from '../core/demo-data';
 import type { CommentRow, MemberRow, SpaceRow, TrashRow, TreeNode } from '../core/demo-data';
 import { UiState } from '../core/ui-state.service';
@@ -17,6 +28,7 @@ import {
   BadgeComponent,
   BannerComponent,
   IconComponent,
+  LightboxComponent,
   ModalComponent,
   PageComponent,
   StateViewComponent,
@@ -24,11 +36,10 @@ import {
 
 /* ---------------------------------------------------------------- 通用辅助 */
 
-/** 状态徽标映射（原型 statusBadge()） */
+/** 状态徽标映射（无评审/审批流程：草稿 → 已发布 / 已废弃，发布即新建版本） */
 function statusBadge(status: string): { text: string; kind: string } {
   const map: Record<string, [string, string]> = {
     draft: ['草稿', 'neutral'],
-    review: ['评审中', 'review'],
     published: ['已发布', 'published'],
     deprecated: ['已废弃', 'outline'],
   };
@@ -39,21 +50,6 @@ function statusBadge(status: string): { text: string; kind: string } {
 /** 统计页面树节点数（空间首页页面数） */
 function countTree(nodes: TreeNode[]): number {
   return nodes.reduce((n, x) => n + 1 + countTree(x.children), 0);
-}
-
-/** 文件大小展示标签 */
-function sizeLabel(bytes: number): string {
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-/** 按扩展名粗分附件类型 */
-function detectType(name: string): string {
-  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(ext)) return '图片';
-  if (['doc', 'docx', 'pdf', 'ppt', 'pptx', 'xls', 'xlsx', 'md', 'txt', 'csv'].includes(ext)) return '文档';
-  return '文件';
 }
 
 /* ============================================================== P[13] 空间目录 */
@@ -436,11 +432,19 @@ export class SpaceHomePage {
 }
 
 /* ============================================================== P[16] 页面视图 */
+/* 查看页：唯一的行内评论入口（编辑器内不添加评论）。
+ * 行内评论：选中正文文字 → 浮动「添加评论」按钮 → 评论弹窗（@提及成员可选）
+ *   → 锚点 span[data-comment-id] 黄底高亮 → 侧栏/抽屉卡片（显示锚定引文）→
+ *   点击卡片滚动定位并闪烁高亮；评论不区分已解决、不提供复制链接（按需求移除）。
+ * 页面级评论：升级为 composer（头像 + 多行输入 + @提及成员选择 + Ctrl+Enter 发送）。
+ * 图片：正文内直接浏览，点击进入全屏 lightbox（scr-lightbox）；
+ *   文件一律 download 链接，不提供在线浏览。附件管理页已移除（附件只随正文插入）。
+ * 状态机简化：无评审/审批/流程，发布即产生新版本。 */
 @Component({
   selector: 'scr-page-view',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, BadgeComponent, PageComponent, StateViewComponent, ModalComponent],
+  imports: [RouterLink, BadgeComponent, PageComponent, StateViewComponent, ModalComponent, LightboxComponent],
   template: `
     <scr-page>
       <header class="page-header">
@@ -459,8 +463,8 @@ export class SpaceHomePage {
         </div><div class="page-header__actions">
           <a class="btn btn--primary" [routerLink]="editLink">编辑</a>
           <button type="button" class="btn" aria-label="收藏此页面" (click)="star()">收藏此页面</button>
-          <button type="button" class="btn" (click)="copyLink()">复制链接</button>
           <button type="button" class="btn" (click)="exportPage()">导出本页</button>
+          <button type="button" class="btn" (click)="openCommentDrawer()">行内评论（{{ inlineComments().length }}）</button>
           <span style="position:relative;display:inline-flex">
             <button type="button" class="btn" aria-label="更多操作" aria-haspopup="menu" [attr.aria-expanded]="moreOpen()" (click)="toggleMore()">更多操作</button>
             @if (moreOpen()) {
@@ -476,13 +480,26 @@ export class SpaceHomePage {
       </header>
 
       <div class="editor-shell"><div class="editor-main">
-        <div class="doc">
+        <div class="editor-doc-wrap">
+        <div class="doc" #docHost (mouseup)="onDocMouseup()" (click)="onDocClick($event)">
           <h2>背景</h2><p>本页汇总产品需求的整体范围与优先级，供空间成员对齐。所有术语按术语表使用。</p>
-          <h2>范围</h2><p>覆盖空间与页面管理、块级编辑、评论与权限。<span class="comment-anchor">发布流程</span> 由单独页面承载。</p>
-          <p class="panel-block">信息：本页处于评审中，发布前请确认检查清单已完成。</p>
+          <h2>范围</h2><p>覆盖空间与页面管理、块级编辑、评论与权限。<span class="scr-comment-anchor" data-comment-id="c1">发布流程</span> 由单独页面承载。</p>
+          <p class="panel-block">信息：本页已发布，内容为最新版本。</p>
           <h3>验收关注点</h3><ol><li>权限判定只来自服务端授权。</li><li>块级评论锚点依赖稳定 blockId。</li><li>搜索结果计数来自服务端 totalCount。</li></ol>
+          <figure class="doc-figure">
+            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 240'%3E%3Crect width='640' height='240' fill='%23f4f6fa'/%3E%3Crect x='40' y='40' width='120' height='60' rx='8' fill='%235b8ec9'/%3E%3Ctext x='100' y='76' font-size='16' fill='%23fff' text-anchor='middle'%3E客户端%3C/text%3E%3Crect x='260' y='40' width='120' height='60' rx='8' fill='%235b8ec9'/%3E%3Ctext x='320' y='76' font-size='16' fill='%23fff' text-anchor='middle'%3E网关%3C/text%3E%3Crect x='480' y='40' width='120' height='60' rx='8' fill='%235b8ec9'/%3E%3Ctext x='540' y='76' font-size='16' fill='%23fff' text-anchor='middle'%3E服务端%3C/text%3E%3Cpath d='M160 70h100M380 70h100' stroke='%236b7280' stroke-width='2'/%3E%3Crect x='40' y='150' width='240' height='50' rx='8' fill='%23e2e8f0'/%3E%3Ctext x='160' y='180' font-size='15' fill='%23374151' text-anchor='middle'%3EPostgreSQL 分库%3C/text%3E%3Crect x='360' y='150' width='240' height='50' rx='8' fill='%23e2e8f0'/%3E%3Ctext x='480' y='180' font-size='15' fill='%23374151' text-anchor='middle'%3E对象存储（附件）%3C/text%3E%3C/svg%3E"
+              alt="系统架构示意图" width="640" height="240" (click)="openLightbox($event)" />
+            <figcaption>图 1 · 系统架构示意（点击图片可全屏浏览）</figcaption>
+          </figure>
           <blockquote>页面标题不进入 URL；重命名不会导致链接失效。</blockquote>
-          <p>相关附件见 <a [routerLink]="attachmentsLink">附件管理（3）</a>。</p>
+          <p>部署包示例：<a href="data:text/plain;charset=utf-8,Scrinalis%20%E9%83%A8%E7%BD%B2%E8%AF%B4%E6%98%8E%E6%BC%94%E7%A4%BA%E6%96%87%E4%BB%B6" download="部署说明-演示.txt" class="doc-file-link">部署说明-演示.txt</a>（点击直接下载）</p>
+        </div>
+        <!-- 选区浮动按钮：紧贴选区上方（鼠标附近），查看态选中文字后出现 -->
+        @if (viewBubble(); as b) {
+          <div class="editor-bubble" [style.top.px]="b.top" [style.left.px]="b.left">
+            <button type="button" class="btn btn--sm btn--primary" (click)="addInlineComment()">添加评论</button>
+          </div>
+        }
         </div>
 
         <section class="mt-8"><div class="section-head"><h2>页面级评论</h2></div>
@@ -491,59 +508,109 @@ export class SpaceHomePage {
               <scr-state kind="loading" />
             } @else if (store.sliceState('comments') === 'error') {
               <scr-state kind="error" [message]="store.sliceError('comments')?.message ?? ''" />
-            } @else if (!store.comments().length) {
+            } @else if (!pageLevelComments().length) {
               <scr-state kind="empty" title="还没有评论" message="在下方输入框发表第一条评论。" />
             } @else {
-              @for (c of store.comments(); track c.id) {
+              @for (c of pageLevelComments(); track c.id) {
                 <article class="comment-card" role="article" [attr.aria-label]="c.author + ' 的评论'">
                   <div class="comment-card__head">
                     <span class="avatar" [attr.title]="c.author">{{ c.initial }}</span>
                     <strong>{{ c.author }}</strong><span class="muted">{{ c.time }}</span>
+                    <span class="grow"></span>
+                    @if (canDelete(c)) {
+                      <button type="button" class="icon-btn" aria-label="删除评论" title="删除评论" (click)="deleteComment(c, $event)">🗑</button>
+                    }
                   </div>
                   <div class="comment-card__body">{{ c.body }}</div>
-                  <div class="row">
-                    <button type="button" class="btn btn--sm" (click)="reply()">回复</button>
-                    @if (c.state === 'resolved') {
-                      <scr-badge text="已解决 · 林雨 11-29" kind="published" />
-                    } @else {
-                      <button type="button" class="btn btn--sm" (click)="toggleResolve(c)">标记已解决</button>
-                    }
-                    <button type="button" class="icon-btn" aria-label="复制评论链接" (click)="copyLink()">⋯</button>
-                  </div>
                 </article>
               }
             }
-            <textarea class="comment-input mt-4" placeholder="写下评论，输入 &#64; 提及成员" aria-label="评论输入框"
-              [value]="commentText()" (input)="onCommentInput($event)"></textarea>
-            <div class="row mt-2">
-              <button type="button" class="btn btn--sm btn--primary" (click)="submitComment()">发表评论</button>
-              <span class="progress-note">提交失败会显示「未发送」与重试按钮</span>
+            <!-- 评论 composer：头像 + 多行输入 + @提及成员 + Ctrl+Enter 发送 -->
+            <div class="comment-composer mt-4">
+              <span class="avatar" [attr.title]="store.me().name">{{ store.me().initial }}</span>
+              <div class="composer-main">
+                <textarea #composerBox class="composer-input" rows="3" placeholder="写下评论，Ctrl+Enter 发送"
+                  aria-label="评论输入框" [value]="commentText()"
+                  (input)="onCommentInput($event)" (keydown.control.enter)="submitComment()"></textarea>
+                <div class="composer-toolbar">
+                  <span class="toolbar-pop-wrap">
+                    <button type="button" class="btn btn--sm" aria-label="提及成员" (click)="mentionOpen.set(!mentionOpen())">&#64; 提及成员</button>
+                    @if (mentionOpen()) {
+                      <div class="mention-pop" role="listbox" aria-label="成员列表">
+                        @for (m of mentionMembers(); track m.userId) {
+                          <button type="button" class="mention-item" role="option" (click)="insertMention(m.name, composerBox)">
+                            <span class="avatar">{{ m.initial }}</span><span>{{ m.name }}</span>
+                            <span class="hint">{{ m.status }}</span>
+                          </button>
+                        }
+                      </div>
+                    }
+                  </span>
+                  <span class="grow"></span>
+                  <span class="hint">Ctrl+Enter 发送</span>
+                  <button type="button" class="btn btn--sm btn--primary" [disabled]="!commentText().trim()" (click)="submitComment()">发表评论</button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
-      </div><aside class="comment-layer" aria-label="行内评论浮层">
-        <div class="row row--between"><strong>行内评论</strong><scr-badge text="2 条未解决" /></div>
-        @for (c of store.comments().slice(0, 2); track c.id) {
-          <article class="comment-card" role="article" [attr.aria-label]="c.author + ' 的评论'">
+      </div>@if (commentsOpen()) {<aside class="comment-layer is-open" aria-label="行内评论浮层">
+        <div class="row row--between"><strong>行内评论</strong>
+          <button type="button" class="btn btn--sm" (click)="toggleComments()">收起</button></div>
+        @for (c of inlineComments(); track c.id) {
+          <article class="comment-card" role="article" [attr.aria-label]="c.author + ' 的评论'" (click)="flashAnchor(c.id)">
             <div class="comment-card__head">
               <span class="avatar" [attr.title]="c.author">{{ c.initial }}</span>
               <strong>{{ c.author }}</strong><span class="muted">{{ c.time }}</span>
-            </div>
-            <div class="comment-card__body">{{ c.body }}</div>
-            <div class="row">
-              <button type="button" class="btn btn--sm" (click)="reply()">回复</button>
-              @if (c.state === 'resolved') {
-                <scr-badge text="已解决 · 林雨 11-29" kind="published" />
-              } @else {
-                <button type="button" class="btn btn--sm" (click)="toggleResolve(c)">标记已解决</button>
+              <span class="grow"></span>
+              @if (canDelete(c)) {
+                <button type="button" class="icon-btn" aria-label="删除评论" title="删除评论" (click)="deleteComment(c, $event)">🗑</button>
               }
-              <button type="button" class="icon-btn" aria-label="复制评论链接" (click)="copyLink()">⋯</button>
             </div>
+            <div class="comment-anchor-quote">关于「{{ c.anchor }}」</div>
+            <div class="comment-card__body">{{ c.body }}</div>
           </article>
+        } @empty {
+          <div class="comment-card"><div class="comment-card__body">暂无行内评论。选中正文文字后点击「添加评论」。</div></div>
         }
-        <button type="button" class="btn btn--sm" (click)="openCommentDrawer()">在抽屉中查看</button>
-      </aside></div>
+      </aside>}</div>
     </scr-page>
+
+    <!-- 添加行内评论（查看态） -->
+    @if (showCommentModal()) {
+      <scr-modal (closed)="closeCommentModal()">
+        <h2>添加行内评论</h2>
+        <p class="subtle">针对：「<strong>{{ pendingAnchor() }}</strong>」</p>
+        <div class="field">
+          <label>评论内容</label>
+          <div class="comment-composer">
+            <div class="composer-main">
+              <textarea class="composer-input" rows="3" placeholder="写下你的评论，Ctrl+Enter 提交" aria-label="行内评论内容"
+                [value]="commentDraft()" (input)="commentDraft.set($any($event.target).value)"
+                (keydown.control.enter)="commitInlineComment()"></textarea>
+              <div class="composer-toolbar">
+                <span class="toolbar-pop-wrap">
+                  <button type="button" class="btn btn--sm" aria-label="提及成员" (click)="mentionOpen.set(!mentionOpen())">&#64; 提及成员</button>
+                  @if (mentionOpen()) {
+                    <div class="mention-pop" role="listbox" aria-label="成员列表">
+                      @for (m of mentionMembers(); track m.userId) {
+                        <button type="button" class="mention-item" role="option" (click)="insertMentionDraft(m.name)">
+                          <span class="avatar">{{ m.initial }}</span><span>{{ m.name }}</span>
+                        </button>
+                      }
+                    </div>
+                  }
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal__actions">
+          <button type="button" class="btn" (click)="closeCommentModal()">取消</button>
+          <button type="button" class="btn btn--primary" [disabled]="!commentDraft().trim()" (click)="commitInlineComment()">提交评论</button>
+        </div>
+      </scr-modal>
+    }
 
     @if (showRename()) {
       <scr-modal (closed)="closeRename()">
@@ -572,6 +639,9 @@ export class SpaceHomePage {
         </div>
       </scr-modal>
     }
+    @if (lightboxSrc()) {
+      <scr-lightbox [src]="lightboxSrc()" [alt]="lightboxAlt()" (closed)="closeLightbox()" />
+    }
   `,
 })
 export class PageViewPage {
@@ -584,31 +654,53 @@ export class PageViewPage {
   readonly showDelete = signal(false);
   readonly renameText = signal('');
   readonly deleteText = signal('');
+
+  /** 页面级评论 composer */
   readonly commentText = signal('');
+  readonly mentionOpen = signal(false);
+  /** 行内评论侧栏 / 抽屉 */
+  readonly commentsOpen = signal(false);
+  /** 行内评论弹窗 */
+  readonly showCommentModal = signal(false);
+  readonly commentDraft = signal('');
+  readonly pendingAnchor = signal('');
+  /** 查看态选区浮动按钮（相对正文容器） */
+  readonly viewBubble = signal<{ top: number; left: number } | null>(null);
+  /** 全屏看图 */
+  readonly lightboxSrc = signal('');
+  readonly lightboxAlt = signal('');
 
   readonly status = computed(() => statusBadge(this.store.page().status));
+  /** 页面级评论（无锚点） */
+  readonly pageLevelComments = computed(() => this.store.comments().filter((c) => !c.anchor));
+  /** 行内评论（有锚点） */
+  readonly inlineComments = computed(() => this.store.comments().filter((c) => c.anchor));
+  /** @提及候选：当前组织成员（排除离职） */
+  readonly mentionMembers = computed(() => this.store.members().filter((m) => m.status !== '已离职成员'));
+
+  /** 选区浮动按钮的锚定选区（提交时包裹为高亮锚点） */
+  private pendingRange: Range | null = null;
+  private pendingAnchorText = '';
+  private readonly docHost = viewChild.required<ElementRef<HTMLElement>>('docHost');
 
   get editLink(): unknown[] {
     return ['/o', this.ui.orgKey(), 'spaces', this.ui.spaceKey(), 'pages', this.ui.pageId() ?? '', 'edit'];
-  }
-  get attachmentsLink(): unknown[] {
-    return ['/o', this.ui.orgKey(), 'spaces', this.ui.spaceKey(), 'pages', this.ui.pageId() ?? '', 'attachments'];
   }
 
   star(): void {
     this.ui.toast('收藏状态已更新', 'success');
   }
-  copyLink(): void {
-    this.ui.toast('链接已复制', 'success');
-  }
   exportPage(): void {
     this.ui.toast('导出任务已提交', 'success');
   }
-  reply(): void {
-    this.ui.toast('原型演示：回复');
+
+  toggleComments(): void {
+    this.commentsOpen.update((v) => !v);
   }
+
+  /** 「行内评论」入口 / 抽屉打开：<1440px 下侧栏自动呈现为右侧抽屉。 */
   openCommentDrawer(): void {
-    this.ui.toast('原型演示：在抽屉中查看');
+    this.commentsOpen.set(true);
   }
 
   toggleMore(): void {
@@ -660,29 +752,492 @@ export class PageViewPage {
     }
   }
 
-  async toggleResolve(c: CommentRow): Promise<void> {
-    const id = this.ui.pageId();
-    if (!id) return;
-    await this.store.toggleCommentResolved(id, c.id);
-  }
+  /* --------------------------------------------------- 页面级评论 composer */
   onCommentInput(e: Event): void {
     this.commentText.set((e.target as HTMLTextAreaElement).value);
   }
+
+  /** 在 textarea 光标处插入 @成员名。 */
+  insertMention(name: string, box: HTMLTextAreaElement): void {
+    const el = box;
+    const start = el.selectionStart ?? this.commentText().length;
+    const end = el.selectionEnd ?? start;
+    const next = `${this.commentText().slice(0, start)}@${name} ${this.commentText().slice(end)}`;
+    this.commentText.set(next);
+    // 同步 DOM（ngModelRef 手动绑定）
+    el.value = next;
+    const caret = start + name.length + 2;
+    el.focus();
+    el.setSelectionRange(caret, caret);
+    this.mentionOpen.set(false);
+  }
+
+  /** 行内评论弹窗内插入提及（commentDraft signal 驱动）。 */
+  insertMentionDraft(name: string): void {
+    this.commentDraft.update((v) => `${v}@${name} `);
+    this.mentionOpen.set(false);
+  }
+
   async submitComment(): Promise<void> {
     const id = this.ui.pageId();
     if (!id) return;
-    const ok = await this.store.addComment(id, this.commentText(), '');
-    if (ok) this.commentText.set('');
+    const cid = await this.store.addComment(id, this.commentText(), '');
+    if (cid) this.commentText.set('');
+  }
+
+  /* --------------------------------------------------- 行内评论（查看态） */
+  /** 删除权限：仅评论作者本人或平台系统管理员（服务端同规则强校验）。 */
+  canDelete(c: CommentRow): boolean {
+    return c.authorUserId === this.store.me().userId || this.store.me().isSystemAdmin;
+  }
+
+  async deleteComment(c: CommentRow, e: Event): Promise<void> {
+    e.stopPropagation();
+    const pageId = this.ui.pageId();
+    if (!pageId) return;
+    await this.store.deleteComment(pageId, c.id);
+  }
+
+  /** mouseup 检测正文选区：非空 → 计算浮动按钮位置。 */
+  onDocMouseup(): void {
+    const sel = window.getSelection();
+    const host = this.docHost().nativeElement;
+    if (!sel || sel.isCollapsed || !sel.rangeCount || !host.contains(sel.anchorNode)) {
+      this.viewBubble.set(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      this.viewBubble.set(null);
+      return;
+    }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    this.pendingRange = sel.getRangeAt(0).cloneRange();
+    this.pendingAnchorText = text.slice(0, 80);
+    this.viewBubble.set({
+      top: rect.top - hostRect.top - 40,
+      left: rect.left - hostRect.left + rect.width / 2,
+    });
+  }
+
+  addInlineComment(): void {
+    if (!this.pendingRange) {
+      this.ui.toast('请先选中正文文字');
+      return;
+    }
+    this.pendingAnchor.set(this.pendingAnchorText);
+    this.commentDraft.set('');
+    this.showCommentModal.set(true);
+  }
+
+  closeCommentModal(): void {
+    this.showCommentModal.set(false);
+    this.mentionOpen.set(false);
+  }
+
+  /** 提交行内评论：包裹锚点 + 写入评论（anchorText 关联）。live 模式同一 POST /pages/{id}/comments 契约。 */
+  async commitInlineComment(): Promise<void> {
+    const pageId = this.ui.pageId();
+    const body = this.commentDraft().trim();
+    if (!pageId || !body || !this.pendingRange) return;
+    const commentId = await this.store.addComment(pageId, body, this.pendingAnchorText);
+    if (!commentId) return;
+    this.wrapAnchor(this.pendingRange, commentId);
+    this.showCommentModal.set(false);
+    this.viewBubble.set(null);
+    this.pendingRange = null;
+    this.commentsOpen.set(true);
+  }
+
+  /** 用 span[data-comment-id] 包裹选区；跨块选择时退化为逐文本节点包裹。 */
+  private wrapAnchor(range: globalThis.Range, commentId: string): void {
+    const make = (): HTMLElement => {
+      const span = document.createElement('span');
+      span.setAttribute('data-comment-id', commentId);
+      span.className = 'scr-comment-anchor';
+      return span;
+    };
+    try {
+      const span = make();
+      range.surroundContents(span);
+      return;
+    } catch {
+      // surroundContents 不支持跨元素选区：逐文本节点包装
+    }
+    const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    const nodes: globalThis.Node[] = [];
+    let n: globalThis.Node | null;
+    while ((n = walker.nextNode())) {
+      if (range.intersectsNode(n) && (n.textContent ?? '').trim()) nodes.push(n);
+    }
+    for (const t of nodes) {
+      const span = make();
+      t.parentNode?.insertBefore(span, t);
+      span.appendChild(t as globalThis.Text);
+    }
+  }
+
+  /** 点击评论卡片：滚动到锚点并闪烁高亮。 */
+  flashAnchor(commentId: string): void {
+    const el = this.docHost().nativeElement.querySelector<HTMLElement>(`[data-comment-id="${commentId}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('is-flash');
+    void el.offsetWidth; // 重启动画
+    el.classList.add('is-flash');
+  }
+
+  /* --------------------------------------------------- 正文图片全屏 */
+  /** 正文容器点击委托：命中 <img> 进入全屏浏览。 */
+  onDocClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement;
+    if (target instanceof HTMLImageElement) {
+      e.preventDefault();
+      this.lightboxSrc.set(target.src);
+      this.lightboxAlt.set(target.alt);
+    }
+  }
+  openLightbox(e: MouseEvent): void {
+    const img = e.target as HTMLImageElement;
+    this.lightboxSrc.set(img.src);
+    this.lightboxAlt.set(img.alt);
+  }
+  closeLightbox(): void {
+    this.lightboxSrc.set('');
   }
 }
 
 /* ============================================================== P[17] 页面编辑 */
-// TODO(api/editor): 接入 TipTap 3.x StarterKit（依赖已安装）；当前编辑区为 contenteditable 演示。
+/* 编辑器：TipTap 3.x 全功能工具栏（生产级）。
+ * 内置扩展：StarterKit（标题/加粗/斜体/下划线/删除线/行内代码/引用/代码块/分隔线/
+ *   列表/链接/撤销重做）、TaskList/TaskItem（任务列表）、Table 全家桶（表格及行/列/表头操作）、
+ *   Image（图片）、TextAlign（对齐）、TextStyle + Color/FontFamily/FontSize（文字色/字体/字号）、
+ *   Highlight multicolor（底色高亮）、Subscript/Superscript（上下标）。
+ * 自定义扩展：callout 提示框（四种变体）、status 状态标签（行内）、details 折叠块（NodeView
+ *   手动 toggle，点击标题可靠展开/收起）、scrToc 目录块、scrInclude Include 引用块、
+ *   pageLink 组织内页面链接 mark、commentAnchor 行内评论锚点 mark（黄底高亮，可定位闪烁）。
+ * 工具栏交互：全部分组流式排布（flex-wrap 自动填充每行，无空行浪费），右侧固定操作区
+ *   （保存状态/重命名/发布/展开切换）；默认折叠为两行（底部渐隐），点击展开全部分区；
+ *   全部按钮为图标 + 悬浮说明（data-tip）；选中表格时追加表格上下文行；选中文字时出现
+ *   浮动「添加评论」按钮。
+ * 行内评论：选区 → 浮动按钮/工具栏 → 评论弹窗 → commentAnchor mark 标黄 + 侧栏卡片
+ *   （显示锚定文字）→ 点击卡片滚动定位并闪烁高亮。
+ * 插入：图片/附件走上传弹窗（mock=本地 objectURL，live=POST /attachments/upload）；
+ *   Include/页面链接走「页面选择器」弹窗（当前空间页面树 + 搜索）。
+ * 契约：保存 payload = { version, blocks }（02 v2.3 §3.6），409 时 details.blockDiff 走冲突弹窗。 */
+
+/* ---------------------------------------------------------------- 自定义扩展 */
+
+/** 提示框块（原型「提示/警示面板」）：info | warning | success | danger */
+const CalloutNode = Node.create({
+  name: 'callout',
+  group: 'block',
+  content: 'block+',
+  defining: true,
+  addAttributes() {
+    return {
+      variant: { default: 'info', parseHTML: (el: HTMLElement) => el.getAttribute('data-variant') ?? 'info' },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'div[data-scr-callout]' }];
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    return ['div',
+      mergeAttributes(HTMLAttributes, {
+        'data-scr-callout': '',
+        'data-variant': node.attrs['variant'],
+        class: `scr-callout scr-callout--${node.attrs['variant']}`,
+      }),
+      0,
+    ];
+  },
+});
+
+/** 状态标签（行内 atom）：进行中 / 已完成 / 已阻塞 等 */
+const StatusNode = Node.create({
+  name: 'status',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      text: { default: '进行中', parseHTML: (el: HTMLElement) => el.textContent ?? '进行中' },
+      color: { default: 'blue', parseHTML: (el: HTMLElement) => el.getAttribute('data-color') ?? 'blue' },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-scr-status]' }];
+  },
+  renderHTML({ node }) {
+    return ['span', {
+      'data-scr-status': '',
+      'data-color': node.attrs['color'],
+      class: `scr-status scr-status--${node.attrs['color']}`,
+      contenteditable: 'false',
+    }, node.attrs['text']];
+  },
+});
+
+/**
+ * 折叠块：NodeView + summary 点击手动 toggle（原生 details 的默认行为会被
+ * contenteditable 环境干扰，这里 preventDefault 后自行切换 open 并同步 attrs）。
+ */
+const DetailsNode = Node.create({
+  name: 'scrDetails',
+  group: 'block',
+  content: 'block+',
+  defining: true,
+  addAttributes() {
+    return {
+      summary: { default: '点击展开', parseHTML: (el: HTMLElement) => el.querySelector('summary')?.textContent ?? '点击展开' },
+      open: { default: false, parseHTML: (el: HTMLElement) => el.hasAttribute('open') },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'details' }];
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    return ['details',
+      mergeAttributes(HTMLAttributes, { class: 'scr-details', open: node.attrs['open'] ? '' : null }),
+      ['summary', { contenteditable: 'false' }, node.attrs['summary']],
+      ['div', { class: 'scr-details__body' }, 0],
+    ];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('details');
+      dom.className = 'scr-details';
+      if (node.attrs['open']) dom.setAttribute('open', '');
+      const summary = document.createElement('summary');
+      summary.textContent = node.attrs['summary'] ?? '点击展开';
+      summary.contentEditable = 'false';
+      const contentDOM = document.createElement('div');
+      contentDOM.className = 'scr-details__body';
+      summary.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (dom.hasAttribute('open')) dom.removeAttribute('open');
+        else dom.setAttribute('open', '');
+      });
+      dom.append(summary, contentDOM);
+      return { dom, contentDOM };
+    };
+  },
+});
+
+/** 目录块（atom 占位；live 模式由服务端按标题层级渲染） */
+const TocNode = Node.create({
+  name: 'scrToc',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  parseHTML() {
+    return [{ tag: 'div[data-scr-toc]' }];
+  },
+  renderHTML() {
+    return ['div', { 'data-scr-toc': '', class: 'scr-toc', contenteditable: 'false' },
+      ['div', { class: 'scr-toc__title' }, '目录'],
+      ['div', { class: 'scr-toc__placeholder' }, '保存后由服务端按标题层级自动生成'],
+    ];
+  },
+});
+
+/**
+ * Include 引用块（atom）：在正文里嵌入一块「目标页面的全部内容」，区域内部滚动展示。
+ * NodeView 渲染头部（Include 标记 + 目标标题）+ 滚动容器（max-height 320px）；
+ * 内容由 contentLoader(target) 提供（编辑页注入：mock 用本地页面内容，live TODO(api) 走 GET /pages/{pageId}/head）。
+ */
+const IncludeNode = Node.create({
+  name: 'scrInclude',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  addOptions() {
+    return { contentLoader: (_target: string): string => '' };
+  },
+  addAttributes() {
+    return {
+      target: { default: '', parseHTML: (el: HTMLElement) => el.getAttribute('data-target') ?? '' },
+      mode: { default: 'embed' },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'div[data-scr-include]' }];
+  },
+  renderHTML({ node }) {
+    return ['div', {
+      'data-scr-include': '',
+      'data-target': node.attrs['target'],
+      class: 'scr-include scr-include--embedded',
+      contenteditable: 'false',
+    },
+      ['div', { class: 'scr-include__head' },
+        ['span', { class: 'scr-include__tag' }, 'Include'],
+        ['span', { class: 'scr-include__target' }, node.attrs['target'] || '未指定目标页面'],
+      ],
+      ['div', { class: 'scr-include__scroll' }],
+    ];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('div');
+      dom.className = 'scr-include scr-include--embedded';
+      dom.setAttribute('data-scr-include', '');
+      dom.setAttribute('data-target', node.attrs['target'] ?? '');
+      dom.contentEditable = 'false';
+      const head = document.createElement('div');
+      head.className = 'scr-include__head';
+      const tag = document.createElement('span');
+      tag.className = 'scr-include__tag';
+      tag.textContent = 'Include';
+      const title = document.createElement('span');
+      title.className = 'scr-include__target';
+      title.textContent = node.attrs['target'] || '未指定目标页面';
+      head.append(tag, title);
+      const scroll = document.createElement('div');
+      scroll.className = 'scr-include__scroll';
+      const html = this.options.contentLoader(node.attrs['target'] ?? '');
+      if (html) scroll.innerHTML = html;
+      else scroll.innerHTML = '<div class="scr-include__empty">无法加载目标页面内容</div>';
+      dom.append(head, scroll);
+      return { dom };
+    };
+  },
+});
+
+/**
+ * 图片扩展（编辑态可调大小）：
+ * - width 属性（px 字符串）随块序列化保存，查看/编辑渲染一致；
+ * - NodeView 渲染包裹层 + 右下角拖拽手柄，pointer 拖拽实时调宽（120px–容器宽），松手写回 attrs。
+ */
+const ImageNode = TipTapImage.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      width: {
+        default: null as string | null,
+        parseHTML: (el: HTMLElement) => el.getAttribute('data-width') ?? el.style.width ?? null,
+        renderHTML: (attrs: Record<string, unknown>) =>
+          attrs['width'] ? { 'data-width': attrs['width'] as string, style: `width:${attrs['width'] as string}` } : {},
+      },
+    };
+  },
+  addNodeView() {
+    return ({ node, editor, getPos }) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'scr-img-wrap';
+      const img = document.createElement('img');
+      img.src = node.attrs['src'] ?? '';
+      img.alt = node.attrs['alt'] ?? '';
+      if (node.attrs['width']) img.style.width = node.attrs['width'] as string;
+      const handle = document.createElement('div');
+      handle.className = 'scr-img-handle';
+      handle.title = '拖拽调整图片大小';
+      handle.addEventListener('pointerdown', (e: PointerEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = img.getBoundingClientRect().width;
+        handle.setPointerCapture(e.pointerId);
+        const clamp = (w: number): string => `${Math.round(Math.max(120, Math.min(w, 960)))}px`;
+        const move = (ev: PointerEvent): void => {
+          img.style.width = clamp(startW + (ev.clientX - startX));
+        };
+        const up = (ev: PointerEvent): void => {
+          handle.releasePointerCapture(e.pointerId);
+          handle.removeEventListener('pointermove', move);
+          handle.removeEventListener('pointerup', up);
+          const pos = getPos();
+          if (typeof pos !== 'number') return;
+          const tr = editor.state.tr.setNodeMarkup(pos, undefined, {
+            ...node.attrs,
+            width: clamp(startW + (ev.clientX - startX)),
+          });
+          editor.view.dispatch(tr);
+        };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+      });
+      wrap.append(img, handle);
+      return {
+        dom: wrap,
+        selectNode: () => wrap.classList.add('is-selected'),
+        deselectNode: () => wrap.classList.remove('is-selected'),
+      };
+    };
+  },
+});
+
+/** 组织内页面链接 mark：锚定 pageId，跳转不依赖页面标题 */
+const PageLinkMark = Mark.create({
+  name: 'pageLink',
+  inclusive: false,
+  addAttributes() {
+    return {
+      pageId: { default: null, parseHTML: (el: HTMLElement) => el.getAttribute('data-page-id') },
+      title: { default: null, parseHTML: (el: HTMLElement) => el.getAttribute('data-title') },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'a[data-page-id]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['a', mergeAttributes(HTMLAttributes, { class: 'scr-pagelink' })];
+  },
+});
+
+/** 行内评论锚点 mark：黄底高亮被评论的文字，data-comment-id 关联侧栏评论卡片 */
+const CommentMark = Mark.create({
+  name: 'commentAnchor',
+  inclusive: false,
+  addAttributes() {
+    return {
+      commentId: { default: null, parseHTML: (el: HTMLElement) => el.getAttribute('data-comment-id') },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-comment-id]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', mergeAttributes(HTMLAttributes, { class: 'scr-comment-anchor' })];
+  },
+});
+
+/** 链接扩展（含 download 属性）：文件链接强制下载，不做在线预览 */
+const FileAwareLink = Link.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      download: {
+        default: null,
+        parseHTML: (el: HTMLElement) => el.getAttribute('download'),
+        renderHTML: (attrs: Record<string, unknown>) => (attrs['download'] ? { download: attrs['download'] as string } : {}),
+      },
+    };
+  },
+});
+
+/* ---------------------------------------------------------------- 页面选择器辅助 */
+
+/** 页面树扁平化（选择器列表用） */
+interface PickerPage { id: string; title: string; depth: number }
+function flattenTree(nodes: TreeNode[], depth = 0, out: PickerPage[] = []): PickerPage[] {
+  for (const n of nodes) {
+    out.push({ id: n.id, title: n.title, depth });
+    flattenTree(n.children ?? [], depth + 1, out);
+  }
+  return out;
+}
+
+/* ---------------------------------------------------------------- 组件 */
 @Component({
   selector: 'scr-page-edit',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PageComponent, ModalComponent],
+  imports: [PageComponent, ModalComponent, IconComponent, LightboxComponent],
   template: `
     <scr-page mode="wide">
       @if (showConflictBanner()) {
@@ -701,97 +1256,247 @@ export class PageViewPage {
       }
 
       <div class="editor-shell"><div class="editor-main">
-        <div class="editor-toolbar" role="toolbar" aria-label="格式工具栏"><div class="toolbar-row">
-          <div class="toolbar-group">
-            <select class="tool-select" aria-label="块类型" (change)="fmt('块类型')">
-              <option>正文</option><option>H1</option><option>H2</option><option>H3</option><option>H4</option>
-            </select>
-          </div>
-          <div class="toolbar-group">
-            <button type="button" class="tool-btn is-active" (click)="fmt('加粗')" aria-label="加粗">B</button>
-            <button type="button" class="tool-btn" (click)="fmt('斜体')" aria-label="斜体"><em>I</em></button>
-            <button type="button" class="tool-btn" (click)="fmt('下划线')" aria-label="下划线">U</button>
-            <button type="button" class="tool-btn" (click)="fmt('删除线')" aria-label="删除线">S</button>
-            <button type="button" class="tool-btn" (click)="fmt('行内代码')" aria-label="行内代码">&lt;/&gt;</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入链接')" aria-label="插入链接">链接</button>
-          </div>
-          <div class="toolbar-group">
-            <button type="button" class="tool-btn" (click)="fmt('有序列表')" aria-label="有序列表">1.</button>
-            <button type="button" class="tool-btn" (click)="fmt('无序列表')" aria-label="无序列表">•</button>
-            <button type="button" class="tool-btn" (click)="fmt('任务列表')" aria-label="任务列表">☑</button>
-          </div>
-          <div class="toolbar-group">
-            <button type="button" class="tool-btn" (click)="fmt('插入图片')" aria-label="插入图片">图</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入附件')" aria-label="插入附件">附</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入表格')" aria-label="插入表格">表</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入代码块')" aria-label="插入代码块">码</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入分隔线')" aria-label="插入分隔线">—</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入提示框')" aria-label="插入提示框">!</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入状态')" aria-label="插入状态">状</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入折叠块')" aria-label="插入折叠块">展</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入目录')" aria-label="插入目录">录</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入页面链接')" aria-label="插入页面链接">页</button>
-            <button type="button" class="tool-btn" (click)="fmt('插入 Include')" aria-label="插入 Include">引</button>
-          </div>
-          <div class="toolbar-group">
-            <button type="button" class="tool-btn" (click)="fmt('插入块')" aria-label="插入块">＋</button>
-          </div>
-          <div class="toolbar-group">
-            <button type="button" class="tool-btn" (click)="fmt('撤销')" aria-label="撤销">↶</button>
-            <button type="button" class="tool-btn" (click)="fmt('重做')" aria-label="重做">↷</button>
-          </div>
-          <span class="save-status {{ saveCls() }}" aria-live="polite">
-            @switch (ui.saveState()) {
-              @case ('saving') { <span class="save-status__spinner" aria-hidden="true"></span> 保存中… }
-              @case ('saved') { <span aria-hidden="true">✓ 已保存 14:32</span> }
-              @case ('failed') { <span aria-hidden="true">未保存，重试 1/3</span> <button type="button" class="btn btn--sm" (click)="save()">立即重试</button> }
-              @case ('conflict') { <span aria-hidden="true">有冲突待处理</span> <button type="button" class="btn btn--sm" (click)="openConflict()">处理冲突</button> }
-              @default { <span aria-hidden="true">未保存</span> <button type="button" class="btn btn--sm" (click)="save()">保存</button> }
-            }
-          </span>
-          <button type="button" class="btn btn--sm" (click)="openRename()">重命名</button>
-          <button type="button" class="btn btn--sm btn--primary" (click)="publish()">发布</button>
-        </div>
-        @if (showContext()) {
-          <div class="toolbar-row"><strong style="font-size:var(--scr-text-xs)">上下文行</strong>
-            <div class="toolbar-group">
-              <button type="button" class="tool-btn" (click)="fmt('文字色')">文字色</button>
-              <button type="button" class="tool-btn" (click)="fmt('底色')">底色</button>
-              <button type="button" class="tool-btn" (click)="fmt('上标')">上标</button>
-              <button type="button" class="tool-btn" (click)="fmt('下标')">下标</button>
-              <button type="button" class="tool-btn" (click)="fmt('清除格式')">清除格式</button>
+        <div class="editor-toolbar" role="toolbar" aria-label="格式工具栏">
+          <!-- 紧凑流式布局：所有分组 flex-wrap 自动填满每一行，右侧固定操作区 -->
+          <div class="toolbar-layout">
+            <div class="toolbar-flow">
+              <!-- 常用区：六个最高频操作 -->
+              <div class="toolbar-group" aria-label="常用">
+                <button type="button" class="tool-btn" data-tip="加粗 (Ctrl+B)" aria-label="加粗" [class.is-active]="isOn('bold')" (click)="tb('bold')"><scr-icon name="tb-bold" /></button>
+                <button type="button" class="tool-btn" data-tip="插入链接" aria-label="插入链接" [class.is-active]="isOn('link')" (click)="tb('link')"><scr-icon name="tb-link" /></button>
+                <button type="button" class="tool-btn" data-tip="无序列表" aria-label="无序列表" [class.is-active]="isOn('bulletList')" (click)="tb('bulletList')"><scr-icon name="tb-list-ul" /></button>
+                <button type="button" class="tool-btn" data-tip="插入图片（上传）" aria-label="插入图片" (click)="openImageModal()"><scr-icon name="tb-image" /></button>
+                <button type="button" class="tool-btn" data-tip="插入表格" aria-label="插入表格" (click)="tb('insertTable')"><scr-icon name="tb-table" /></button>
+              </div>
+              <!-- 文字格式 -->
+              <div class="toolbar-group" aria-label="文字格式">
+                <button type="button" class="tool-btn" data-tip="加粗" aria-label="加粗" [class.is-active]="isOn('bold')" (click)="tb('bold')"><scr-icon name="tb-bold" /></button>
+                <button type="button" class="tool-btn" data-tip="斜体" aria-label="斜体" [class.is-active]="isOn('italic')" (click)="tb('italic')"><scr-icon name="tb-italic" /></button>
+                <button type="button" class="tool-btn" data-tip="下划线" aria-label="下划线" [class.is-active]="isOn('underline')" (click)="tb('underline')"><scr-icon name="tb-underline" /></button>
+                <button type="button" class="tool-btn" data-tip="删除线" aria-label="删除线" [class.is-active]="isOn('strike')" (click)="tb('strike')"><scr-icon name="tb-strike" /></button>
+                <button type="button" class="tool-btn" data-tip="行内代码" aria-label="行内代码" [class.is-active]="isOn('code')" (click)="tb('code')"><scr-icon name="tb-code" /></button>
+                <button type="button" class="tool-btn" data-tip="上标" aria-label="上标" [class.is-active]="isOn('superscript')" (click)="tb('superscript')"><scr-icon name="tb-sup" /></button>
+                <button type="button" class="tool-btn" data-tip="下标" aria-label="下标" [class.is-active]="isOn('subscript')" (click)="tb('subscript')"><scr-icon name="tb-sub" /></button>
+                <button type="button" class="tool-btn" data-tip="清除格式" aria-label="清除格式" (click)="tb('clear')"><scr-icon name="tb-clear" /></button>
+              </div>
+              <!-- 颜色 -->
+              <div class="toolbar-group" aria-label="颜色">
+                <span class="toolbar-pop-wrap">
+                  <button type="button" class="tool-btn" data-tip="文字颜色" aria-label="文字颜色" (click)="colorOpen.set(!colorOpen())"><scr-icon name="tb-color" /></button>
+                  @if (colorOpen()) {
+                    <div class="toolbar-colors" role="menu" aria-label="文字颜色色板">
+                      @for (c of palette; track c) {
+                        <button type="button" class="color-dot" role="menuitem" [attr.aria-label]="'文字颜色 ' + c" [style.background]="c" (click)="tb('color:' + c)"></button>
+                      }
+                      <button type="button" class="tool-btn" role="menuitem" aria-label="恢复默认颜色" data-tip="恢复默认" (click)="tb('unSetColor')">✕</button>
+                    </div>
+                  }
+                </span>
+                <span class="toolbar-pop-wrap">
+                  <button type="button" class="tool-btn" data-tip="底色高亮" aria-label="底色高亮" [class.is-active]="isOn('highlight')" (click)="hlOpen.set(!hlOpen())"><scr-icon name="tb-highlight" /></button>
+                  @if (hlOpen()) {
+                    <div class="toolbar-colors" role="menu" aria-label="底色色板">
+                      @for (c of hlPalette; track c) {
+                        <button type="button" class="color-dot" role="menuitem" [attr.aria-label]="'底色 ' + c" [style.background]="c" (click)="tb('hl:' + c)"></button>
+                      }
+                      <button type="button" class="tool-btn" role="menuitem" aria-label="取消高亮" data-tip="取消高亮" (click)="tb('unHl')">✕</button>
+                    </div>
+                  }
+                </span>
+              </div>
+              <!-- 字体字号 -->
+              <div class="toolbar-group" aria-label="字体字号">
+                <select class="tool-select" data-tip="字体" aria-label="字体" (change)="tbFont($event)">
+                  <option value="">字体</option>
+                  <option value='"Songti SC","SimSun",serif'>宋体</option>
+                  <option value='"SimHei","Heiti SC",sans-serif'>黑体</option>
+                  <option value='"Kaiti SC","KaiTi",serif'>楷体</option>
+                  <option value='"Microsoft YaHei",sans-serif'>微软雅黑</option>
+                  <option value='Consolas,"Courier New",monospace'>等宽字体</option>
+                </select>
+                <select class="tool-select" data-tip="字号" aria-label="字号" (change)="tbSize($event)">
+                  <option value="">字号</option>
+                  @for (s of fontSizes; track s) { <option [value]="s">{{ s }}</option> }
+                </select>
+              </div>
+              <!-- 块类型 -->
+              <div class="toolbar-group" aria-label="块类型">
+                <select class="tool-select" data-tip="块类型" aria-label="块类型" (change)="tbBlock($event)">
+                  <option value="p" [selected]="currentBlock() === 'p'">正文</option>
+                  <option value="h1" [selected]="currentBlock() === 'h1'">标题 1</option>
+                  <option value="h2" [selected]="currentBlock() === 'h2'">标题 2</option>
+                  <option value="h3" [selected]="currentBlock() === 'h3'">标题 3</option>
+                  <option value="h4" [selected]="currentBlock() === 'h4'">标题 4</option>
+                  <option value="quote" [selected]="currentBlock() === 'quote'">引用</option>
+                  <option value="code" [selected]="currentBlock() === 'code'">代码块</option>
+                  <option value="ol" [selected]="currentBlock() === 'ol'">有序列表</option>
+                  <option value="ul" [selected]="currentBlock() === 'ul'">无序列表</option>
+                  <option value="task" [selected]="currentBlock() === 'task'">任务列表</option>
+                </select>
+              </div>
+              <!-- 列表与引用 -->
+              <div class="toolbar-group" aria-label="列表与引用">
+                <button type="button" class="tool-btn" data-tip="有序列表" aria-label="有序列表" [class.is-active]="isOn('orderedList')" (click)="tb('orderedList')"><scr-icon name="tb-list-ol" /></button>
+                <button type="button" class="tool-btn" data-tip="无序列表" aria-label="无序列表" [class.is-active]="isOn('bulletList')" (click)="tb('bulletList')"><scr-icon name="tb-list-ul" /></button>
+                <button type="button" class="tool-btn" data-tip="任务列表" aria-label="任务列表" [class.is-active]="isOn('taskList')" (click)="tb('taskList')"><scr-icon name="tb-task" /></button>
+                <button type="button" class="tool-btn" data-tip="引用" aria-label="引用" [class.is-active]="isOn('blockquote')" (click)="tb('blockquote')"><scr-icon name="tb-quote" /></button>
+                <button type="button" class="tool-btn" data-tip="增加缩进" aria-label="增加缩进" (click)="tb('indent')"><scr-icon name="tb-indent" /></button>
+                <button type="button" class="tool-btn" data-tip="减少缩进" aria-label="减少缩进" (click)="tb('outdent')"><scr-icon name="tb-outdent" /></button>
+              </div>
+              <!-- 对齐 -->
+              <div class="toolbar-group" aria-label="对齐">
+                <button type="button" class="tool-btn" data-tip="左对齐" aria-label="左对齐" [class.is-active]="isOn('alignLeft')" (click)="tb('alignLeft')"><scr-icon name="tb-align-left" /></button>
+                <button type="button" class="tool-btn" data-tip="居中" aria-label="居中" [class.is-active]="isOn('alignCenter')" (click)="tb('alignCenter')"><scr-icon name="tb-align-center" /></button>
+                <button type="button" class="tool-btn" data-tip="右对齐" aria-label="右对齐" [class.is-active]="isOn('alignRight')" (click)="tb('alignRight')"><scr-icon name="tb-align-right" /></button>
+                <button type="button" class="tool-btn" data-tip="两端对齐" aria-label="两端对齐" [class.is-active]="isOn('alignJustify')" (click)="tb('alignJustify')"><scr-icon name="tb-align-justify" /></button>
+              </div>
+              <!-- 插入 -->
+              <div class="toolbar-group" aria-label="插入">
+                <button type="button" class="tool-btn" data-tip="插入图片（上传）" aria-label="插入图片" (click)="openImageModal()"><scr-icon name="tb-image" /></button>
+                <button type="button" class="tool-btn" data-tip="插入附件（上传）" aria-label="插入附件" (click)="openAttachModal()"><scr-icon name="tb-attach" /></button>
+                <button type="button" class="tool-btn" data-tip="插入表格" aria-label="插入表格" (click)="tb('insertTable')"><scr-icon name="tb-table" /></button>
+                <button type="button" class="tool-btn" data-tip="插入分隔线" aria-label="插入分隔线" (click)="tb('hr')"><scr-icon name="tb-hr" /></button>
+                <button type="button" class="tool-btn" data-tip="插入提示框" aria-label="插入提示框" (click)="calloutOpen.set(!calloutOpen())"><scr-icon name="tb-callout" /></button>
+                @if (calloutOpen()) {
+                  <div class="toolbar-colors toolbar-colors--list" role="menu" aria-label="提示框样式">
+                    @for (v of calloutVariants; track v[0]) {
+                      <button type="button" class="toolbar-list-item" role="menuitem" (click)="tb('callout:' + v[0])">{{ v[1] }}</button>
+                    }
+                  </div>
+                }
+                <button type="button" class="tool-btn" data-tip="插入状态标签" aria-label="插入状态标签" (click)="tb('status')"><scr-icon name="tb-status" /></button>
+                <button type="button" class="tool-btn" data-tip="插入折叠块" aria-label="插入折叠块" (click)="tb('details')"><scr-icon name="tb-details" /></button>
+                <button type="button" class="tool-btn" data-tip="插入目录" aria-label="插入目录" (click)="tb('toc')"><scr-icon name="tb-toc" /></button>
+                <button type="button" class="tool-btn" data-tip="插入 Include 引用块（选择页面）" aria-label="插入 Include 引用块" (click)="openPicker('include')"><scr-icon name="tb-include" /></button>
+                <button type="button" class="tool-btn" data-tip="插入页面链接（选择页面）" aria-label="插入页面链接" (click)="openPicker('pageLink')"><scr-icon name="pin" /></button>
+              </div>
+              <!-- 编辑历史 -->
+              <div class="toolbar-group" aria-label="编辑历史">
+                <button type="button" class="tool-btn" data-tip="撤销 (Ctrl+Z)" aria-label="撤销" (click)="tb('undo')"><scr-icon name="tb-undo" /></button>
+                <button type="button" class="tool-btn" data-tip="重做 (Ctrl+Shift+Z)" aria-label="重做" (click)="tb('redo')"><scr-icon name="tb-redo" /></button>
+              </div>
+            </div>
+            <!-- 右侧固定操作区：不参与换行 -->
+            <div class="toolbar-side">
+              <span class="save-status {{ saveCls() }}" aria-live="polite">
+                @switch (ui.saveState()) {
+                  @case ('saving') { <span class="save-status__spinner" aria-hidden="true"></span> 保存中… }
+                  @case ('saved') { <span aria-hidden="true">✓ 已保存 14:32</span> }
+                  @case ('failed') { <span aria-hidden="true">未保存，重试 1/3</span> <button type="button" class="btn btn--sm" (click)="save()">立即重试</button> }
+                  @case ('conflict') { <span aria-hidden="true">有冲突待处理</span> <button type="button" class="btn btn--sm" (click)="openConflict()">处理冲突</button> }
+                  @default { <span aria-hidden="true">未保存</span> <button type="button" class="btn btn--sm" (click)="save()">保存</button> }
+                }
+              </span>
+              <button type="button" class="btn btn--sm" (click)="openRename()">重命名</button>
+              <button type="button" class="btn btn--sm btn--primary" (click)="publish()">发布</button>
             </div>
           </div>
-        }</div>
-
-        <div class="editor-doc doc" role="textbox" aria-multiline="true" aria-label="页面正文" contenteditable="true" spellcheck="false" (input)="markDirty()">
-          <div class="block"><span class="block__handle" aria-hidden="true">⠿</span><h1>产品需求总览</h1></div>
-          <div class="block"><span class="block__handle" aria-hidden="true">⠿</span><h2>背景</h2></div>
-          <div class="block"><span class="block__handle" aria-hidden="true">⠿</span><p>本页汇总产品需求的整体范围与优先级，供空间成员对齐。</p></div>
-          <div class="block block--anchored"><span class="block__handle" aria-hidden="true">⠿</span><p>覆盖空间与页面管理、块级编辑、评论与权限。发布流程 由单独页面承载。</p></div>
-          <div class="block"><span class="block__handle" aria-hidden="true">⠿</span><div class="panel-block">信息：发布前请确认检查清单已完成。</div></div>
-          <div class="block"><span class="block__handle" aria-hidden="true">⠿</span><p class="status-block">评审中</p></div>
-          <div class="block"><span class="block__handle" aria-hidden="true">⠿</span><div class="toc-block">页面目录（从文档实时求值）：背景 / 范围 / 验收关注点</div></div>
-          @if (showConflictBanner()) {
-            <div class="block block--conflict"><span class="block__handle" aria-hidden="true">⠿</span><p>对方版本：补充排期说明。</p></div>
+          <!-- 表格上下文行：光标位于表格内时追加显示 -->
+          @if (isOn('table')) {
+            <div class="toolbar-row toolbar-row--table" aria-label="表格操作">
+              <div class="toolbar-group">
+                <button type="button" class="tool-btn" data-tip="上方插入行" aria-label="上方插入行" (click)="tbTable('addRowBefore')">↑＋</button>
+                <button type="button" class="tool-btn" data-tip="下方插入行" aria-label="下方插入行" (click)="tbTable('addRowAfter')">↓＋</button>
+                <button type="button" class="tool-btn" data-tip="删除当前行" aria-label="删除当前行" (click)="tbTable('deleteRow')">↓－</button>
+                <button type="button" class="tool-btn" data-tip="左侧插入列" aria-label="左侧插入列" (click)="tbTable('addColumnBefore')">←＋</button>
+                <button type="button" class="tool-btn" data-tip="右侧插入列" aria-label="右侧插入列" (click)="tbTable('addColumnAfter')">→＋</button>
+                <button type="button" class="tool-btn" data-tip="删除当前列" aria-label="删除当前列" (click)="tbTable('deleteColumn')">→－</button>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="tool-btn" data-tip="切换表头行" aria-label="切换表头行" (click)="tbTable('toggleHeaderRow')">表头</button>
+                <button type="button" class="tool-btn" data-tip="合并单元格" aria-label="合并单元格" (click)="tbTable('mergeCells')">合并</button>
+                <button type="button" class="tool-btn" data-tip="拆分单元格" aria-label="拆分单元格" (click)="tbTable('splitCell')">拆分</button>
+                <button type="button" class="tool-btn" data-tip="删除整个表格" aria-label="删除整个表格" (click)="tbTable('deleteTable')">🗑</button>
+              </div>
+            </div>
           }
+          <!-- 提示框样式弹层由「插入提示框」按钮直接切换 -->
+        </div>
+
+        <!-- TipTap 编辑器宿主：ProseMirror 挂载点（初始内容由组件注入） -->
+        <div class="editor-doc-wrap" (click)="onEditorClick($event)">
+          <div #editorHost class="editor-doc doc" role="textbox" aria-multiline="true" aria-label="页面正文"></div>
         </div>
 
         <div class="row" style="gap:var(--scr-space-2);margin-top:var(--scr-space-3)">
-          <button type="button" class="btn btn--sm" (click)="toggleContext()">{{ showContext() ? '收起上下文行' : '文字色 / 上标等' }}</button>
-          <span class="hint">输入后 1.2s 自动保存；与保存状态条同步（saved / conflict / failed）。</span>
+          <button type="button" class="btn btn--sm" (click)="toggleComments()">行内评论（{{ inlineComments().length }}）</button>
+          <span class="hint">输入后 1.2s 自动保存；图片点击可全屏浏览；行内评论在查看页添加。</span>
         </div>
-      </div><aside class="comment-layer" [class.is-open]="commentsOpen()" aria-label="行内评论浮层">
+      </div>@if (commentsOpen()) {<aside class="comment-layer is-open" aria-label="行内评论浮层">
         <div class="row row--between"><strong>行内评论</strong>
           <button type="button" class="btn btn--sm" (click)="toggleComments()">收起</button></div>
-        <article class="comment-card">
-          <div class="comment-card__head">
-            <span class="avatar" title="王敏">王</span><strong>王敏</strong><span class="muted">12 分钟前</span>
-          </div>
-          <div class="comment-card__body">这里需要补充一下 <span class="mention">&#64;陈静</span> 那边的排期。</div>
-        </article>
-      </aside></div>
+        @for (c of inlineComments(); track c.id) {
+          <article class="comment-card" role="article" [attr.aria-label]="c.author + ' 的评论'" (click)="flashAnchor(c.id)">
+            <div class="comment-card__head">
+              <span class="avatar" [attr.title]="c.author">{{ c.author.slice(0, 1) }}</span>
+              <strong>{{ c.author }}</strong><span class="muted">{{ c.time }}</span>
+              <span class="grow"></span>
+              @if (canDelete(c)) {
+                <button type="button" class="icon-btn" aria-label="删除评论" title="删除评论" (click)="deleteComment(c, $event)">🗑</button>
+              }
+            </div>
+            <div class="comment-anchor-quote">关于「{{ c.anchor }}」</div>
+            <div class="comment-card__body">{{ c.body }}</div>
+          </article>
+        } @empty {
+          <div class="comment-card"><div class="comment-card__body">暂无行内评论。在查看页选中文字添加。</div></div>
+        }
+      </aside>}</div>
     </scr-page>
+
+    <!-- 插入图片（上传） -->
+    @if (showImageModal()) {
+      <scr-modal (closed)="closeImageModal()">
+        <h2>插入图片</h2>
+        <div class="field">
+          <label>选择图片文件（PNG / JPEG / WebP / GIF，≤ 10MB）</label>
+          <input type="file" class="input" accept="image/*" aria-label="选择图片文件" (change)="onImageFile($event)">
+        </div>
+        @if (uploading()) { <p class="hint">上传中…</p> }
+        <div class="modal__actions">
+          <button type="button" class="btn" (click)="closeImageModal()">取消</button>
+        </div>
+      </scr-modal>
+    }
+
+    <!-- 插入附件（上传） -->
+    @if (showAttachModal()) {
+      <scr-modal (closed)="closeAttachModal()">
+        <h2>插入附件</h2>
+        <div class="field">
+          <label>选择文件（≤ 100MB，上传后以链接形式插入正文）</label>
+          <input type="file" class="input" aria-label="选择附件文件" (change)="onAttachFile($event)">
+        </div>
+        @if (uploading()) { <p class="hint">上传中…</p> }
+        <div class="modal__actions">
+          <button type="button" class="btn" (click)="closeAttachModal()">取消</button>
+        </div>
+      </scr-modal>
+    }
+
+    <!-- 页面选择器（Include / 页面链接共用） -->
+    @if (showPicker()) {
+      <scr-modal (closed)="closePicker()">
+        <h2>{{ showPicker() === 'include' ? '选择 Include 目标页面' : '插入页面链接' }}</h2>
+        <div class="field">
+          <input class="input" placeholder="搜索页面标题" aria-label="搜索页面标题" [value]="pickerQuery()" (input)="pickerQuery.set($any($event.target).value)">
+        </div>
+        <div class="picker-list" role="listbox" aria-label="页面列表">
+          @for (p of pickerPages(); track p.id) {
+            <button type="button" class="picker-item" role="option" [style.padding-left.px]="12 + p.depth * 20" (click)="pickPage(p)">
+              <scr-icon name="doc" />
+              <span class="grow">{{ p.title }}</span>
+              @if (showPicker() === 'include') { <span class="hint">Include</span> }
+            </button>
+          } @empty {
+            <div class="picker-item is-empty">当前空间没有匹配的页面</div>
+          }
+        </div>
+        <div class="modal__actions">
+          <button type="button" class="btn" (click)="closePicker()">取消</button>
+        </div>
+      </scr-modal>
+    }
 
     @if (showConflictModal()) {
       <scr-modal [wide]="true" (closed)="closeConflict()">
@@ -826,24 +1531,56 @@ export class PageViewPage {
         </div>
       </scr-modal>
     }
+    @if (lightboxSrc()) {
+      <scr-lightbox [src]="lightboxSrc()" [alt]="lightboxAlt()" (closed)="closeLightbox()" />
+    }
   `,
 })
-export class PageEditPage {
+export class PageEditPage implements AfterViewInit {
   readonly ui = inject(UiState);
   readonly store = inject(AppStore);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly showConflictBanner = signal(false);
   readonly showHeadBanner = signal(false);
-  readonly showContext = signal(false);
   readonly showConflictModal = signal(false);
   readonly showRename = signal(false);
   readonly renameText = signal('');
+
+  /** 行内评论侧栏展开态（默认收起，不占版面；评论在查看页添加，这里只读展示 + 定位） */
   readonly commentsOpen = signal(false);
 
-  constructor() {
-    // 原型初始保存状态为「未保存」
-    this.ui.setSaveState('dirty');
-  }
+  /** 工具栏完整展示（紧凑流式排布），无折叠态 */
+
+  /** 色板 / 提示框样式弹层 */
+  readonly colorOpen = signal(false);
+  readonly hlOpen = signal(false);
+  readonly calloutOpen = signal(false);
+
+  /** 行内评论（来自查看页添加的锚点评论） */
+  readonly inlineComments = computed(() => this.store.comments().filter((c) => c.anchor));
+  /** 上传弹窗 */
+  readonly showImageModal = signal(false);
+  readonly showAttachModal = signal(false);
+  readonly uploading = signal(false);
+  /** 页面选择器 */
+  readonly showPicker = signal<'include' | 'pageLink' | null>(null);
+  readonly pickerQuery = signal('');
+
+  /** 全屏看图（正文图片点击浏览） */
+  readonly lightboxSrc = signal('');
+  readonly lightboxAlt = signal('');
+
+  /** 文字颜色色板 */
+  readonly palette: readonly string[] = ['#1f2328', '#e03131', '#e8590c', '#f08c00', '#2f9e44', '#1971c2', '#6741d9', '#c2255c'];
+  /** 高亮底色色板 */
+  readonly hlPalette: readonly string[] = ['#fff3bf', '#ffe8cc', '#d3f9d8', '#d0ebff', '#e5dbff', '#ffdeeb', '#e9ecef'];
+  /** 提示框变体（信息/警告/成功/危险） */
+  readonly calloutVariants: ReadonlyArray<readonly [string, string]> = [
+    ['info', '信息提示（蓝）'], ['warning', '警告（黄）'], ['success', '成功（绿）'], ['danger', '危险（红）'],
+  ];
+  /** 字号可选值 */
+  readonly fontSizes: readonly string[] = ['12px', '14px', '16px', '18px', '20px', '24px', '32px'];
 
   readonly saveCls = computed(() => {
     switch (this.ui.saveState()) {
@@ -855,39 +1592,421 @@ export class PageEditPage {
     }
   });
 
-  /**
-   * 工具栏格式化：contenteditable 阶段用 execCommand（Chromium 支持）；
-   * execCommand 不覆盖的插入类块给出明确提示（TipTap 接入点见 TODO(api/editor)）。
-   */
-  fmt(label: string): void {
-    const el = document.querySelector('.editor-doc') as HTMLElement | null;
-    el?.focus();
-    const cmd = (c: string, v?: string) => {
-      document.execCommand(c, false, v);
-      this.markDirty();
-    };
-    switch (label) {
-      case '加粗': return cmd('bold');
-      case '斜体': return cmd('italic');
-      case '下划线': return cmd('underline');
-      case '删除线': return cmd('strikeThrough');
-      case '行内代码': return cmd('foreColor', 'inherit');
-      case '有序列表': return cmd('insertOrderedList');
-      case '无序列表': return cmd('insertUnorderedList');
-      case '撤销': return cmd('undo');
-      case '重做': return cmd('redo');
-      case '清除格式': return cmd('removeFormat');
-      case '插入链接': {
-        const url = globalThis.prompt('链接地址（URL）');
-        if (url) cmd('createLink', url);
-        return;
-      }
-      case '插入分隔线': return cmd('insertHorizontalRule');
-      case '正文': case 'H1': case 'H2': case 'H3': case 'H4':
-        return cmd('formatBlock', `<${label === '正文' ? 'p' : label.toLowerCase()}>`);
-      default:
-        this.ui.toast(`「${label}」将在接入 TipTap 后支持（TODO(api/editor)）`);
+  /** 页面选择器列表（当前空间页面树扁平化 + 搜索过滤） */
+  readonly pickerPages = computed<PickerPage[]>(() => {
+    const q = this.pickerQuery().trim();
+    const all = flattenTree(this.store.treeData());
+    return q ? all.filter((p) => p.title.includes(q)) : all;
+  });
+
+  /* ---------------------------------------------------------------- TipTap */
+  private readonly editorHost = viewChild.required<ElementRef<HTMLElement>>('editorHost');
+  readonly editor = signal<Editor | null>(null);
+  /** 选中态版本号：事务后自增，驱动工具栏 is-active 重渲染（OnPush）。 */
+  readonly editorTick = signal(0);
+
+  /** 编辑器内初始内容（live 模式应为 GET /pages/{id} 返回的 blocks 渲染结果） */
+  private static readonly INITIAL_CONTENT = `
+    <h1>产品需求总览</h1>
+    <div data-scr-callout data-variant="info"><p>信息：本页汇总产品需求的整体范围与优先级，发布前请确认检查清单已完成。</p></div>
+    <h2>背景</h2>
+    <p>本页汇总产品需求的整体范围与优先级，供空间成员对齐。状态：<span data-scr-status data-color="blue">进行中</span></p>
+    <div data-scr-toc></div>
+    <h2>范围</h2>
+    <ul><li>覆盖空间与页面管理、块级编辑、评论与权限。</li><li>发布即产生新版本。</li></ul>
+    <details open><summary>验收关注点（点击折叠）</summary><div><ol><li>权限判定只来自服务端授权。</li><li>块级评论锚点依赖稳定 blockId。</li></ol></div></details>
+    <pre><code>POST /spaces/{spaceId}/pages</code></pre>
+    <hr>
+  `;
+
+  constructor() {
+    // 原型初始保存状态为「未保存」
+    this.ui.setSaveState('dirty');
+    this.destroyRef.onDestroy(() => this.editor()?.destroy());
+  }
+
+  /** 正文内点击图片 → 全屏浏览（事件委托）。 */
+  onEditorClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement;
+    if (target instanceof HTMLImageElement) {
+      e.preventDefault();
+      this.lightboxSrc.set(target.src);
+      this.lightboxAlt.set(target.alt);
     }
+  }
+  closeLightbox(): void {
+    this.lightboxSrc.set('');
+  }
+
+  ngAfterViewInit(): void {
+    const host = this.editorHost().nativeElement;
+    const editor = new Editor({
+      element: host,
+      extensions: [
+        StarterKit.configure({
+          heading: { levels: [1, 2, 3, 4] },
+          link: false,
+        }),
+        FileAwareLink.configure({ openOnClick: false }),
+        TaskList,
+        TaskItem.configure({ nested: true }),
+        Table.configure({ resizable: false }),
+        TableRow,
+        TableHeader,
+        TableCell,
+        ImageNode,
+        TextAlign.configure({ types: ['heading', 'paragraph'] }),
+        TextStyle,
+        Color,
+        FontFamily,
+        FontSize,
+        Highlight.configure({ multicolor: true }),
+        Subscript,
+        Superscript,
+        CalloutNode,
+        StatusNode,
+        DetailsNode,
+        TocNode,
+        IncludeNode.configure({ contentLoader: (target) => this.buildIncludeHtml(target) }),
+        PageLinkMark,
+        CommentMark,
+      ],
+      content: PageEditPage.INITIAL_CONTENT,
+      editorProps: { attributes: { spellcheck: 'false' } },
+    });
+    editor.on('update', () => this.markDirty());
+    editor.on('selectionUpdate', () => this.editorTick.update((v) => v + 1));
+    this.editor.set(editor);
+  }
+
+  /** 统一命令入口：tb(action) → TipTap 命令链。 */
+  tb(action: string): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const c = () => ed.chain().focus();
+    // 色板项："color:#hex" / "hl:#hex"
+    if (action.startsWith('color:')) {
+      c().setColor(action.slice(6)).run();
+      this.colorOpen.set(false);
+      this.bump();
+      return;
+    }
+    if (action.startsWith('hl:')) {
+      c().setHighlight({ color: action.slice(3) }).run();
+      this.hlOpen.set(false);
+      this.bump();
+      return;
+    }
+    // 提示框变体："callout:info" 等
+    if (action.startsWith('callout:')) {
+      c().setParagraph().wrapIn('callout', { variant: action.slice(8) }).run();
+      this.calloutOpen.set(false);
+      this.bump();
+      return;
+    }
+    switch (action) {
+      // ---- 行内格式 ----
+      case 'bold': c().toggleBold().run(); break;
+      case 'italic': c().toggleItalic().run(); break;
+      case 'underline': c().toggleUnderline().run(); break;
+      case 'strike': c().toggleStrike().run(); break;
+      case 'code': c().toggleCode().run(); break;
+      case 'superscript': c().toggleSuperscript().run(); break;
+      case 'subscript': c().toggleSubscript().run(); break;
+      case 'clear': c().unsetAllMarks().clearNodes().run(); break;
+      case 'unSetColor': c().unsetColor().run(); this.colorOpen.set(false); break;
+      case 'unHl': c().unsetHighlight().run(); this.hlOpen.set(false); break;
+      // ---- 块与列表 ----
+      case 'bulletList': c().toggleBulletList().run(); break;
+      case 'orderedList': c().toggleOrderedList().run(); break;
+      case 'taskList': c().toggleTaskList().run(); break;
+      case 'blockquote': c().toggleBlockquote().run(); break;
+      case 'codeBlock': c().toggleCodeBlock().run(); break;
+      case 'hr': c().setHorizontalRule().run(); break;
+      case 'indent': this.sinkList(1); break;
+      case 'outdent': this.sinkList(-1); break;
+      // ---- 对齐 ----
+      case 'alignLeft': c().setTextAlign('left').run(); break;
+      case 'alignCenter': c().setTextAlign('center').run(); break;
+      case 'alignRight': c().setTextAlign('right').run(); break;
+      case 'alignJustify': c().setTextAlign('justify').run(); break;
+      // ---- 历史 ----
+      case 'undo': c().undo().run(); break;
+      case 'redo': c().redo().run(); break;
+      // ---- 插入 ----
+      case 'link': this.insertLink(); break;
+      case 'insertTable': c().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(); break;
+      case 'status': this.insertStatus(); break;
+      case 'details': c().setParagraph().wrapIn('scrDetails', { summary: '点击展开' }).run(); break;
+      case 'toc': c().insertContent({ type: 'scrToc' }).run(); break;
+      default:
+        this.ui.toast(`未知命令：${action}`);
+    }
+    this.bump();
+  }
+
+  /** 表格命令入口（上下文行）。 */
+  tbTable(cmd: string): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const chain = ed.chain().focus();
+    const fn = (chain as unknown as Record<string, () => { run: () => void }>)[cmd];
+    if (typeof fn === 'function') fn.call(chain).run();
+    this.bump();
+  }
+
+  /** 字体选择。 */
+  tbFont(e: Event): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const value = (e.target as HTMLSelectElement).value;
+    if (!value) ed.chain().focus().unsetFontFamily().run();
+    else ed.chain().focus().setFontFamily(value).run();
+    (e.target as HTMLSelectElement).value = '';
+    this.bump();
+  }
+
+  /** 字号选择。 */
+  tbSize(e: Event): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const value = (e.target as HTMLSelectElement).value;
+    if (!value) ed.chain().focus().unsetFontSize().run();
+    else ed.chain().focus().setFontSize(value).run();
+    (e.target as HTMLSelectElement).value = '';
+    this.bump();
+  }
+
+  /** 块类型下拉。 */
+  tbBlock(e: Event): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const value = (e.target as HTMLSelectElement).value;
+    const c = () => ed.chain().focus();
+    switch (value) {
+      case 'p': c().setParagraph().run(); break;
+      case 'h1': c().setHeading({ level: 1 }).run(); break;
+      case 'h2': c().setHeading({ level: 2 }).run(); break;
+      case 'h3': c().setHeading({ level: 3 }).run(); break;
+      case 'h4': c().setHeading({ level: 4 }).run(); break;
+      case 'quote': c().toggleBlockquote().run(); break;
+      case 'code': c().toggleCodeBlock().run(); break;
+      case 'ol': c().toggleOrderedList().run(); break;
+      case 'ul': c().toggleBulletList().run(); break;
+      case 'task': c().toggleTaskList().run(); break;
+    }
+    this.bump();
+  }
+
+  /** 列表缩进：sink / lift listItem（任务项按 taskItem 处理）。 */
+  private sinkList(dir: 1 | -1): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const item = ed.isActive('taskItem') ? 'taskItem' : 'listItem';
+    const chain = ed.chain().focus();
+    if (dir === 1) chain.sinkListItem(item).run();
+    else chain.liftListItem(item).run();
+  }
+
+  private insertLink(): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const url = globalThis.prompt('链接地址（URL）');
+    if (!url) return;
+    ed.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+  }
+
+  private insertStatus(): void {
+    const ed = this.editor();
+    if (!ed) return;
+    const text = globalThis.prompt('状态文字（例如：进行中 / 已阻塞）', '进行中');
+    if (!text) return;
+    ed.chain().focus().insertContent({ type: 'status', attrs: { text } }).run();
+  }
+
+  /** 事务后刷新激活态渲染（OnPush）。 */
+  private bump(): void {
+    this.editorTick.update((v) => v + 1);
+  }
+
+  /** 删除权限：仅评论作者本人或平台系统管理员（与查看页一致，服务端强校验）。 */
+  canDelete(c: CommentRow): boolean {
+    return c.authorUserId === this.store.me().userId || this.store.me().isSystemAdmin;
+  }
+
+  async deleteComment(c: CommentRow, e: Event): Promise<void> {
+    e.stopPropagation();
+    const pageId = this.ui.pageId();
+    if (!pageId) return;
+    await this.store.deleteComment(pageId, c.id);
+  }
+
+  /** 点击评论卡片：滚动到编辑器内对应锚点并闪烁高亮。 */
+  flashAnchor(commentId: string): void {
+    const el = this.editorHost().nativeElement.querySelector<HTMLElement>(`[data-comment-id="${commentId}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('is-flash');
+    void el.offsetWidth; // 重启动画
+    el.classList.add('is-flash');
+  }
+
+  toggleComments(): void {
+    this.commentsOpen.update((v) => !v);
+  }
+
+  /* ------------------------------------------------------- 图片 / 附件上传 */
+  openImageModal(): void {
+    this.showImageModal.set(true);
+  }
+  closeImageModal(): void {
+    this.showImageModal.set(false);
+    this.uploading.set(false);
+  }
+
+  async onImageFile(e: Event): Promise<void> {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      this.ui.toast('请选择图片文件', 'error');
+      return;
+    }
+    const pageId = this.ui.pageId();
+    if (!pageId) return;
+    this.uploading.set(true);
+    const res = await this.store.uploadEditorFile(pageId, file);
+    this.uploading.set(false);
+    if (!res) return;
+    this.editor()?.chain().focus().setImage({ src: res.url, alt: file.name }).run();
+    this.closeImageModal();
+    this.bump();
+  }
+
+  openAttachModal(): void {
+    this.showAttachModal.set(true);
+  }
+  closeAttachModal(): void {
+    this.showAttachModal.set(false);
+    this.uploading.set(false);
+  }
+
+  async onAttachFile(e: Event): Promise<void> {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const pageId = this.ui.pageId();
+    if (!pageId) return;
+    this.uploading.set(true);
+    const res = await this.store.uploadEditorFile(pageId, file);
+    this.uploading.set(false);
+    if (!res) return;
+    // 文件不提供在线浏览：一律 download 链接（点击直接下载）
+    this.editor()?.chain().focus().insertContent(`<a href="${res.url}" download="${res.fileName}">${res.fileName}</a>`).run();
+    this.closeAttachModal();
+    this.bump();
+  }
+
+  /* ------------------------------------------------------- 页面选择器 */
+  openPicker(mode: 'include' | 'pageLink'): void {
+    this.pickerQuery.set('');
+    this.showPicker.set(mode);
+  }
+  closePicker(): void {
+    this.showPicker.set(null);
+  }
+
+  pickPage(p: PickerPage): void {
+    const ed = this.editor();
+    if (!ed) return;
+    if (this.showPicker() === 'include') {
+      ed.chain().focus().insertContent({ type: 'scrInclude', attrs: { target: p.title } }).run();
+    } else {
+      ed.chain().focus().insertContent(`<a data-page-id="${p.id}" data-title="${p.title}">${p.title}</a>`).run();
+    }
+    this.closePicker();
+    this.bump();
+  }
+
+  /**
+   * Include 块内容装载：返回目标页面正文的 HTML（内部滚动展示，max-height 320px）。
+   * live 模式 TODO(api)：按 target 查 pageId → GET /pages/{pageId}/head → blocks 渲染 HTML；
+   * mock 用演示正文保证块可见、可滚动；无目标查看权时服务端渲染「无权查看」。
+   */
+  private buildIncludeHtml(target: string): string {
+    const esc = (v: string): string => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const title = esc(target || '目标页面');
+    return [
+      `<div class="scr-include__doc">`,
+      `<h3>${title}</h3>`,
+      `<p>目标页面的完整内容将在此处滚动展示（live 模式经 GET /pages/{pageId}/head 装载）。</p>`,
+      `<p>本页汇总产品需求的整体范围与优先级，供空间成员对齐。覆盖空间与页面管理、块级编辑、评论与权限。</p>`,
+      `<ul><li>块级评论锚点依赖稳定 blockId。</li><li>Include 区块内部可独立滚动，不撑开宿主文档。</li><li>目标页面更新后，由服务端重渲染最新内容。</li></ul>`,
+      `<p>权限沿用目标页面的查看权限；无查看权时此块显示「无权查看」。</p>`,
+      `</div>`,
+    ].join('');
+  }
+
+  /** 工具栏激活态（配合模板 is-active）。 */
+  isOn(kind: string): boolean {
+    const ed = this.editor();
+    if (!ed) return false;
+    this.editorTick(); // 订阅选中态变化
+    switch (kind) {
+      case 'bold': return ed.isActive('bold');
+      case 'italic': return ed.isActive('italic');
+      case 'underline': return ed.isActive('underline');
+      case 'strike': return ed.isActive('strike');
+      case 'code': return ed.isActive('code');
+      case 'link': return ed.isActive('link');
+      case 'orderedList': return ed.isActive('orderedList');
+      case 'bulletList': return ed.isActive('bulletList');
+      case 'taskList': return ed.isActive('taskList');
+      case 'codeBlock': return ed.isActive('codeBlock');
+      case 'blockquote': return ed.isActive('blockquote');
+      case 'superscript': return ed.isActive('superscript');
+      case 'subscript': return ed.isActive('subscript');
+      case 'highlight': return ed.isActive('highlight');
+      case 'table': return ed.isActive('table');
+      case 'alignLeft': return ed.isActive({ textAlign: 'left' });
+      case 'alignCenter': return ed.isActive({ textAlign: 'center' });
+      case 'alignRight': return ed.isActive({ textAlign: 'right' });
+      case 'alignJustify': return ed.isActive({ textAlign: 'justify' });
+      default: return false;
+    }
+  }
+
+  /** 当前块类型（块类型下拉回显）。 */
+  currentBlock(): string {
+    const ed = this.editor();
+    if (!ed) return 'p';
+    this.editorTick();
+    if (ed.isActive('heading', { level: 1 })) return 'h1';
+    if (ed.isActive('heading', { level: 2 })) return 'h2';
+    if (ed.isActive('heading', { level: 3 })) return 'h3';
+    if (ed.isActive('heading', { level: 4 })) return 'h4';
+    if (ed.isActive('blockquote')) return 'quote';
+    if (ed.isActive('codeBlock')) return 'code';
+    if (ed.isActive('orderedList')) return 'ol';
+    if (ed.isActive('bulletList')) return 'ul';
+    if (ed.isActive('taskList')) return 'task';
+    return 'p';
+  }
+
+  /**
+   * TipTap JSON → 02 §3.6 块模型：顶层 Node 各为一个块。
+   * TODO(api)：live 保存应传 { version, blocks }；加载时由后端 blocks 反向渲染为 TipTap content。
+   */
+  serializeBlocks(): Array<{ blockId: string; type: string; attrs?: Record<string, unknown>; content: string }> {
+    const ed = this.editor();
+    if (!ed) return [];
+    const json = ed.getJSON();
+    const walk = (nodes: any[] | undefined): Array<{ blockId: string; type: string; attrs?: Record<string, unknown>; content: string }> =>
+      (nodes ?? []).map((n) => ({
+        blockId: uuid(),
+        type: n.type ?? 'paragraph',
+        attrs: n.attrs && Object.keys(n.attrs).length ? n.attrs : undefined,
+        content: textOf(n),
+      }));
+    return walk(json.content);
   }
 
   /** 编辑输入 → dirty → 1.2s 防抖自动保存（真实调用 store.saveDraft）。 */
@@ -898,16 +2017,14 @@ export class PageEditPage {
   }
 
   private autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
   /** 保存草稿：调 Store 动作，结果驱动保存状态机；409 → 冲突流程。 */
   async save(): Promise<void> {
     const pageId = this.ui.pageId();
     if (!pageId) return;
     if (this.autoSaveTimer !== null) { clearTimeout(this.autoSaveTimer); this.autoSaveTimer = null; }
     this.ui.setSaveState('saving');
-    // TODO(api/editor)：TipTap 接入后传真实块 JSON（{ version, blocks }，02 §3.6），
-    // 并在 409 冲突时把 details.blockDiff 渲染进下方冲突弹窗。
-    const result = await this.store.saveDraft(pageId, this.store.page().version, []);
+    // 409 冲突时 details.blockDiff 渲染进下方冲突弹窗（store 已处理分支）。
+    const result = await this.store.saveDraft(pageId, this.store.page().version, this.serializeBlocks());
     if (result === 'saved') {
       this.ui.setSaveState('saved');
     } else if (result === 'conflict') {
@@ -917,13 +2034,6 @@ export class PageEditPage {
     } else {
       this.ui.setSaveState('failed');
     }
-  }
-
-  toggleContext(): void {
-    this.showContext.update((v) => !v);
-  }
-  toggleComments(): void {
-    this.commentsOpen.update((v) => !v);
   }
 
   async publish(): Promise<void> {
@@ -1154,109 +2264,6 @@ export class PageComparePage {
   }
   rollback(): void {
     this.ui.toast('原型演示：回滚到此版本');
-  }
-}
-
-/* ============================================================== P[20] 附件管理 */
-@Component({
-  selector: 'scr-attachments',
-  standalone: true,
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, PageComponent, StateViewComponent],
-  template: `
-    <scr-page>
-      <header class="page-header">
-        <div class="page-header__top"><div>
-          <h1>附件管理</h1>
-        </div><div class="page-header__actions">
-          <a class="btn" [routerLink]="viewLink">返回页面</a>
-        </div></div>
-        <p class="subtle mt-2">「{{ store.page().title }}」· 共 {{ store.attachments().length }} 个附件</p>
-      </header>
-
-      <input #fileInput type="file" hidden aria-label="选择要上传的文件" (change)="onFiles($event)">
-      <div class="dropzone" role="button" tabindex="0" aria-label="上传附件"
-        (click)="fileInput.click()" (keydown.enter)="fileInput.click()"
-        (dragover)="$event.preventDefault()" (drop)="$event.preventDefault(); onDrop($event)">
-        拖拽文件到此处，或点击选择文件<br>
-        <span class="progress-note">单文件超过 10MB 走分片上传并显示进度</span>
-      </div>
-
-      <section class="mt-8"><div class="section-head"><h2>文件列表</h2></div>
-        @if (store.sliceState('attachments') === 'loading') {
-          <scr-state kind="loading" />
-        } @else if (store.sliceState('attachments') === 'error') {
-          <scr-state kind="error" [message]="store.sliceError('attachments')?.message ?? ''" />
-        } @else if (!store.attachments().length) {
-          <scr-state kind="empty" title="暂无附件" message="拖拽或点击上方上传区添加第一个附件。" />
-        } @else {
-          <div class="table-wrap"><table>
-            <thead><tr><th>文件名</th><th>类型</th><th class="num">大小</th><th>上传人</th><th>时间</th><th>版本</th><th>引用位置</th><th>操作</th></tr></thead>
-            <tbody>
-              @for (f of store.attachments(); track f.id) {
-                <tr>
-                  <td><span aria-hidden="true">▣</span> {{ f.name }}</td>
-                  <td>{{ f.type }}</td>
-                  <td class="num">{{ f.size }}</td>
-                  <td>{{ f.by }}</td>
-                  <td>{{ f.time }}</td>
-                  <td><span class="mono">{{ f.version }}</span></td>
-                  <td>{{ f.refs }} 处</td>
-                  <td>
-                    <button type="button" class="btn btn--sm" (click)="download()">下载</button>
-                    <button type="button" class="btn btn--sm" (click)="viewRefs()">查看引用</button>
-                    <button type="button" class="btn btn--sm btn--danger-text" (click)="removeAttachment(f.id)">删除</button>
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table></div>
-        }
-      </section>
-    </scr-page>
-  `,
-})
-export class AttachmentsPage {
-  readonly ui = inject(UiState);
-  readonly store = inject(AppStore);
-
-  get viewLink(): unknown[] {
-    return ['/o', this.ui.orgKey(), 'spaces', this.ui.spaceKey(), 'pages', this.ui.pageId() ?? ''];
-  }
-
-  onFiles(e: Event): void {
-    const input = e.target as HTMLInputElement;
-    this.uploadFiles(input.files);
-    input.value = '';
-  }
-
-  onDrop(e: DragEvent): void {
-    e.preventDefault();
-    this.uploadFiles(e.dataTransfer?.files);
-  }
-
-  private uploadFiles(files: FileList | null | undefined): void {
-    const pageId = this.ui.pageId();
-    if (!pageId || !files) return;
-    for (const f of Array.from(files)) {
-      void this.store.uploadAttachment(pageId, {
-        name: f.name,
-        sizeLabel: sizeLabel(f.size),
-        type: detectType(f.name),
-      });
-    }
-  }
-
-  download(): void {
-    this.ui.toast('原型演示：下载');
-  }
-  viewRefs(): void {
-    this.ui.toast('原型演示：查看引用');
-  }
-  async removeAttachment(attachmentId: string): Promise<void> {
-    const pageId = this.ui.pageId();
-    if (!pageId) return;
-    await this.store.deleteAttachment(pageId, attachmentId);
   }
 }
 
@@ -1787,4 +2794,11 @@ export class SpaceArchivePage {
   spaceLink(spaceKey: string): unknown[] {
     return ['/o', this.ui.orgKey(), 'spaces', spaceKey];
   }
+}
+
+/** 递归取 TipTap 节点纯文本（块 content 字段用）。 */
+function textOf(node: any): string {
+  if (!node) return '';
+  if (node.type === 'text') return String(node.text ?? '');
+  return (node.content ?? []).map(textOf).join('');
 }

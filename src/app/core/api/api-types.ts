@@ -83,17 +83,6 @@ export interface Comment {
   createdAt: string;
 }
 
-export interface Attachment {
-  id: string;
-  name: string;
-  contentType: string;
-  sizeBytes: number;
-  sizeLabel: string;
-  uploadedBy: string;
-  uploadedAt: string;
-  version: number;
-  refs: number;
-}
 
 export interface Member {
   userId: string;
