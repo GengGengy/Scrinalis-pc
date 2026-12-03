@@ -1,0 +1,19 @@
+/* 壳层补充样式：TopBar 下拉容器、遮罩、演示开关。
+   其余样式全部来自全局 styles.scss（与原型同源），此处不做重复定义。 */
+.topbar-menu { position: relative; display: inline-flex; }
+.topbar-menu .popover { top: calc(100% + 6px); left: 0; }
+/* 头像菜单在最右侧：必须右对齐，否则 left:0 会让 220px 弹窗伸出视口 */
+.topbar-menu .popover--user { left: auto; right: 0; }
+.menu-backdrop { position: fixed; inset: 0; z-index: 25; }
+.demo-toggle {
+  position: fixed; right: var(--scr-space-4); bottom: var(--scr-space-4);
+  z-index: 90; font-size: var(--scr-text-xs);
+}
+
+/* 退出管理员按钮（顶栏铃铛前，仅系统管理员可见） */
+.sys-exit { color: var(--scr-brand-700); border-color: var(--scr-brand-200); background: var(--scr-brand-50); }
+.sys-exit:hover { background: var(--scr-brand-100); }
+.sys-exit scr-icon { width: var(--scr-size-icon-sm); height: var(--scr-size-icon-sm); }
+@media (max-width: 1023px) {
+  .sys-exit__label { display: none; }
+}

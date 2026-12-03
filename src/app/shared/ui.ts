@@ -1,0 +1,197 @@
+/* =============================================================================
+ * 共享 UI 部件 —— 图标、徽标、页头、三态容器、横幅、高亮片段、通用弹窗
+ * 样式类名与原型 app.css 完全一致（tokens 变量驱动，无 HEX/随手 px）。
+ *
+ * ⚠️ 图标实现说明：icon path 是静态常量，经 DomSanitizer.bypassSecurityTrustHtml
+ *    注入 <svg>。Angular 默认 innerHTML 净化会剥掉 <path>/<circle>，
+ *    导致图标不可见 —— 这是修复，不是绕过安全边界（内容为编译期常量）。
+ * ============================================================================= */
+import { ChangeDetectionStrategy, Component, inject, input, output } from '@angular/core';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+
+/** 图标注册表：键与原型 H.icon / 页面引用对齐。 */
+const ICON_PATHS: Record<string, string> = {
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  star: '<path d="M12 3l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.4l6-.9z"/>',
+  doc: '<path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h5"/>',
+  tree: '<path d="M5 4h7v6H5zM5 14h7v6H5zM15 7h4M15 17h4M12 7h3M12 17h3"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>',
+  'chevron-down': '<path d="M6 9l6 6 6-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>',
+  shield: '<path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  edit: '<path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 7l4 4"/>',
+  comment: '<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/>',
+  attachment: '<path d="M21 12l-8.5 8.5a5 5 0 0 1-7-7L13 5a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  archive: '<path d="M3 4h18v5H3zM5 9v11h14V9M9 13h6"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+  move: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="3"/>',
+  check: '<path d="M5 13l4 4L19 7"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/>',
+  upload: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 21h16"/>',
+  restore: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
+  group: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5"/><circle cx="17.5" cy="9" r="2.5"/><path d="M17 14.5c3 .3 5 2 5 4.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v6"/>',
+  warning: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 13v7H4V5h7"/>',
+  pin: '<path d="M12 21s-7-6.5-7-11a7 7 0 0 1 14 0c0 4.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
+  drag: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
+};
+
+@Component({
+  selector: 'scr-icon',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" [innerHTML]="safePath"></svg>`,
+})
+export class IconComponent {
+  private readonly sanitizer = inject(DomSanitizer);
+  readonly name = input<string>('doc');
+  get safePath(): SafeHtml {
+    const raw = ICON_PATHS[this.name()] ?? ICON_PATHS['doc'];
+    return this.sanitizer.bypassSecurityTrustHtml(raw);
+  }
+}
+
+@Component({
+  selector: 'scr-badge',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<span class="badge badge--{{ kind() }}">{{ text() }}</span>`,
+})
+export class BadgeComponent {
+  readonly text = input.required<string>();
+  readonly kind = input<string>('neutral');
+}
+
+/** 页面容器（对应原型 wrap()：read 窄栏 / wide 全宽） */
+@Component({
+  selector: 'scr-page',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<div class="page-wrap"
+    [class.page-wrap--read]="mode() === 'read'"
+    [class.page-wrap--wide]="mode() === 'wide'"><ng-content /></div>`,
+})
+export class PageComponent {
+  readonly mode = input<'' | 'read' | 'wide'>('');
+}
+
+/** 三态容器（加载 / 空 / 错误），样式类取自原型 state-view（§5.4.1） */
+@Component({
+  selector: 'scr-state',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    @if (kind() === 'loading') {
+      <div class="state-view"><div class="skeleton">
+        @for (w of skeletonWidths; track $index) {
+          <div class="skeleton__row" [style.width.%]="w"></div>
+        }
+      </div></div>
+    } @else if (kind() === 'empty') {
+      <div class="empty-state">
+        <div class="empty-state__art" aria-hidden="true">{{ art() }}</div>
+        <h3>{{ title() }}</h3>
+        <p>{{ message() }}</p>
+        <ng-content />
+      </div>
+    } @else if (kind() === 'error') {
+      <div class="error-state">
+        <h3>加载失败</h3>
+        <p>{{ message() || '内容暂时不可用' }}</p>
+        <button class="btn" type="button" (click)="retry.emit()">重试</button>
+        <details><summary>诊断信息</summary><div class="mono">{{ code() }} · {{ trace() }}</div></details>
+      </div>
+    } @else {
+      <ng-content />
+    }
+  `,
+})
+export class StateViewComponent {
+  readonly kind = input<'' | 'loading' | 'empty' | 'error'>('');
+  readonly art = input<string>('◌');
+  readonly title = input<string>('暂无内容');
+  readonly message = input<string>('');
+  readonly code = input<string>('');
+  readonly trace = input<string>('');
+  readonly retry = output<void>();
+  protected readonly skeletonWidths = [70, 80, 60, 90, 75, 65, 85, 70];
+}
+
+/** 搜索高亮片段：仅解析 <mark>…</mark> 并安全渲染（03 v2.3 §8.1-18g 等价实现） */
+@Component({
+  selector: 'scr-snippet',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    @for (seg of segments; track $index) {
+      @if (seg.mark) { <mark>{{ seg.text }}</mark> } @else { <span>{{ seg.text }}</span> }
+    }
+  `,
+})
+export class SnippetComponent {
+  readonly html = input.required<string>();
+  get segments(): { text: string; mark: boolean }[] {
+    const parts: { text: string; mark: boolean }[] = [];
+    const re = /<mark>(.*?)<\/mark>/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    const src = this.html();
+    while ((m = re.exec(src))) {
+      if (m.index > last) parts.push({ text: src.slice(last, m.index), mark: false });
+      parts.push({ text: m[1], mark: true });
+      last = m.index + m[0].length;
+    }
+    if (last < src.length) parts.push({ text: src.slice(last), mark: false });
+    return parts;
+  }
+}
+
+/** 提示横幅（banner--info / warning / danger / success） */
+@Component({
+  selector: 'scr-banner',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="banner banner--{{ kind() }}" [class.mt-4]="spacing()">
+      @if (title()) { <strong>{{ title() }}</strong> }
+      <ng-content />
+    </div>
+  `,
+})
+export class BannerComponent {
+  readonly kind = input<'info' | 'warning' | 'danger' | 'success'>('info');
+  readonly title = input<string>('');
+  readonly spacing = input<boolean>(false);
+}
+
+/**
+ * 通用弹窗。定位三重保险：
+ * ① backdrop 用 position:fixed + grid 居中（styles.scss）；
+ * ② 组件内禁止任何滚动祖先裁剪 —— backdrop 由 provideAnimations 前提下的
+ *    `.modal-backdrop` 全局样式保证 z-index:150；
+ * ③ 如页面在滚动容器内使用，请把 <scr-modal> 放在页面模板根部（不在表格/卡片内）。
+ */
+@Component({
+  selector: 'scr-modal',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="modal-backdrop" (click)="closed.emit()">
+      <div class="modal" [class.modal--wide]="wide()" role="dialog" aria-modal="true"
+        (click)="$event.stopPropagation()">
+        <ng-content />
+      </div>
+    </div>
+  `,
+})
+export class ModalComponent {
+  readonly wide = input<boolean>(false);
+  readonly closed = output<void>();
+}

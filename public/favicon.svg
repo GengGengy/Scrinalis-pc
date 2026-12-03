@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100%" height="100%">
+  <defs>
+    <linearGradient id="scrinalis-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="50%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+  </defs>
+
+  <!-- 左侧 Wiki 双括号 [[ ：外粗 + 内细 -->
+  <path d="M 36 32 Q 24 50 36 68"
+        fill="none" stroke="url(#scrinalis-grad)" stroke-width="8"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 42 36 Q 33 50 42 64"
+        fill="none" stroke="url(#scrinalis-grad)" stroke-width="2.5"
+        stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+
+  <!-- 右侧 Wiki 双括号 ]] ：外粗 + 内细 -->
+  <path d="M 64 32 Q 76 50 64 68"
+        fill="none" stroke="url(#scrinalis-grad)" stroke-width="8"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 58 36 Q 67 50 58 64"
+        fill="none" stroke="url(#scrinalis-grad)" stroke-width="2.5"
+        stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
+
+  <!-- 中心协作节点 + 扩散环 -->
+  <circle cx="50" cy="50" r="11"
+          fill="none" stroke="url(#scrinalis-grad)"
+          stroke-width="1.5" opacity="0.35"/>
+  <circle cx="50" cy="50" r="7" fill="url(#scrinalis-grad)"/>
+</svg>
