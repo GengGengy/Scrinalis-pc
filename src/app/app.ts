@@ -112,7 +112,7 @@ export class App {
     } else if (/\/o\/[^/]+\/spaces\/[^/]+/.test(url)) {
       parts.push({ label: this.ui.spaceName(), url: `/o/${this.ui.orgKey()}/spaces/${this.ui.spaceKey()}` });
       if (/\/pages\/[^/]+/.test(url)) parts.push({ label: '需求文档' });
-      const pageSuffix = url.match(/\/pages\/[^/]+\/(edit|history(\/compare)?|attachments|restrictions)?(\/|$)/);
+      const pageSuffix = url.match(/\/pages\/[^/]+\/(edit|history(\/compare)?|restrictions)?(\/|$)/);  // v2.5：#20 附件管理已删除
       const pageLabel = pageSuffix && pageSuffix[1] ? this.pageCrumbName(url) : '产品需求总览';
       parts.push({ label: pageLabel });
     } else if (/\/settings\//.test(url)) {
@@ -150,7 +150,6 @@ export class App {
       [/\/pages\/[^/]+\/edit/, '页面编辑器'],
       [/\/history\/compare/, '版本对比'],
       [/\/history$/, '版本历史'],
-      [/\/attachments/, '附件管理'],
       [/\/restrictions/, '页面权限'],
       [/\/permissions/, '空间权限'],
       [/\/settings/, '空间设置'],

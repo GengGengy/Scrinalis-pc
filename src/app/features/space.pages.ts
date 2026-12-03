@@ -914,8 +914,8 @@ export class PageViewPage {
  *   列表/链接/撤销重做）、TaskList/TaskItem（任务列表）、Table 全家桶（表格及行/列/表头操作）、
  *   Image（图片）、TextAlign（对齐）、TextStyle + Color/FontFamily/FontSize（文字色/字体/字号）、
  *   Highlight multicolor（底色高亮）、Subscript/Superscript（上下标）。
- * 自定义扩展：callout 提示框（四种变体）、status 状态标签（行内）、details 折叠块（NodeView
- *   手动 toggle，点击标题可靠展开/收起）、scrToc 目录块、scrInclude Include 引用块、
+ * 自定义扩展：callout 提示框（四种变体）、status 状态标签（行内）、details 折叠块（div 版 NodeView，
+ *   点击标题 setNodeMarkup 同步 attrs.open，展开态持久化）、scrToc 目录块、scrInclude Include 引用块、
  *   pageLink 组织内页面链接 mark、commentAnchor 行内评论锚点 mark（黄底高亮，可定位闪烁）。
  * 工具栏交互：全部分组流式排布（flex-wrap 自动填充每行，无空行浪费），右侧固定操作区
  *   （保存状态/重命名/发布/展开切换）；默认折叠为两行（底部渐隐），点击展开全部分区；
@@ -985,7 +985,7 @@ const StatusNode = Node.create({
  * 折叠块：NodeView + summary 点击手动 toggle（原生 details 的默认行为会被
  * contenteditable 环境干扰，这里 preventDefault 后自行切换 open 并同步 attrs）。
  */
-const DetailsNode = Node.create({
+export const DetailsNode = Node.create({
   name: 'scrDetails',
   group: 'block',
   content: 'block+',
@@ -1007,23 +1007,51 @@ const DetailsNode = Node.create({
     ];
   },
   addNodeView() {
-    return ({ node }) => {
-      const dom = document.createElement('details');
+    // 普通 div 实现（不依赖原生 details/summary——contenteditable 下浏览器的
+    // details 点击行为会被 ProseMirror 的 mousedown/selectNode 链路干扰）。
+    // 点击标题 → setNodeMarkup 更新 attrs.open → update() 以 attrs 为唯一事实源重渲染；
+    // attrs.open 随块 JSON 保存。
+    return ({ node, editor, getPos }) => {
+      let current = node;
+      const dom = document.createElement('div');
       dom.className = 'scr-details';
-      if (node.attrs['open']) dom.setAttribute('open', '');
-      const summary = document.createElement('summary');
-      summary.textContent = node.attrs['summary'] ?? '点击展开';
+      const summary = document.createElement('div');
+      summary.className = 'scr-details__summary';
       summary.contentEditable = 'false';
+      summary.textContent = node.attrs['summary'] ?? '点击展开';
       const contentDOM = document.createElement('div');
       contentDOM.className = 'scr-details__body';
+      const apply = (open: boolean): void => {
+        dom.classList.toggle('is-open', open);
+        contentDOM.style.display = open ? '' : 'none';
+        summary.textContent = current.attrs['summary'] ?? '点击展开';
+      };
       summary.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (dom.hasAttribute('open')) dom.removeAttribute('open');
-        else dom.setAttribute('open', '');
+        const next = !dom.classList.contains('is-open');
+        const pos = getPos();
+        if (typeof pos === 'number') {
+          const tr = editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, open: next });
+          editor.view.dispatch(tr);
+        } else {
+          apply(next);
+        }
       });
       dom.append(summary, contentDOM);
-      return { dom, contentDOM };
+      apply(node.attrs['open'] ?? false);
+      return {
+        dom,
+        contentDOM,
+        update: (n) => {
+          if (n.type.name !== 'scrDetails') return false;
+          current = n;
+          apply(n.attrs['open'] ?? false);
+          return true;
+        },
+        selectNode: () => summary.classList.add('is-selected'),
+        deselectNode: () => summary.classList.remove('is-selected'),
+      };
     };
   },
 });
@@ -1444,32 +1472,104 @@ function flattenTree(nodes: TreeNode[], depth = 0, out: PickerPage[] = []): Pick
       </aside>}</div>
     </scr-page>
 
-    <!-- 插入图片（上传） -->
+    <!-- 插入图片（上传）：拖拽/点击选择 → 回显文件 → 确认上传 -->
     @if (showImageModal()) {
       <scr-modal (closed)="closeImageModal()">
         <h2>插入图片</h2>
-        <div class="field">
-          <label>选择图片文件（PNG / JPEG / WebP / GIF，≤ 10MB）</label>
-          <input type="file" class="input" accept="image/*" aria-label="选择图片文件" (change)="onImageFile($event)">
+        <input #imgFile type="file" accept="image/*" hidden aria-label="选择图片文件" (change)="onImagePicked($event)">
+        <div class="dropzone dropzone--modal" role="button" tabindex="0" aria-label="选择图片：拖拽或点击"
+          (click)="imgFile.click()" (keydown.enter)="imgFile.click()"
+          (dragover)="$event.preventDefault()" (drop)="onImageDrop($event)">
+          <scr-icon name="tb-image" />
+          拖拽图片到此处，或点击选择
+          <span class="progress-note">PNG / JPEG / WebP / GIF，≤ 10MB</span>
         </div>
-        @if (uploading()) { <p class="hint">上传中…</p> }
+        @if (pickedImage(); as f) {
+          <div class="upload-picked"><scr-icon name="doc" /> {{ f.name }}<span class="hint">{{ pickedImageSize() }}</span></div>
+        }
+        @if (uploading()) {
+          <div class="progress-track mt-2" aria-label="上传进度"><div class="progress-fill" style="width: 60%"></div></div>
+          <p class="hint">上传中…</p>
+        }
         <div class="modal__actions">
           <button type="button" class="btn" (click)="closeImageModal()">取消</button>
+          <button type="button" class="btn btn--primary" [disabled]="!pickedImage() || uploading()" (click)="uploadImage()">开始上传</button>
         </div>
       </scr-modal>
     }
 
-    <!-- 插入附件（上传） -->
+    <!-- 插入文件（上传）：文件一律 download 链接 -->
     @if (showAttachModal()) {
       <scr-modal (closed)="closeAttachModal()">
-        <h2>插入附件</h2>
-        <div class="field">
-          <label>选择文件（≤ 100MB，上传后以链接形式插入正文）</label>
-          <input type="file" class="input" aria-label="选择附件文件" (change)="onAttachFile($event)">
+        <h2>插入文件</h2>
+        <input #attFile type="file" hidden aria-label="选择文件" (change)="onAttachPicked($event)">
+        <div class="dropzone dropzone--modal" role="button" tabindex="0" aria-label="选择文件：拖拽或点击"
+          (click)="attFile.click()" (keydown.enter)="attFile.click()"
+          (dragover)="$event.preventDefault()" (drop)="onAttachDrop($event)">
+          <scr-icon name="tb-attach" />
+          拖拽文件到此处，或点击选择
+          <span class="progress-note">任意类型，≤ 100MB；插入后为下载链接</span>
         </div>
-        @if (uploading()) { <p class="hint">上传中…</p> }
+        @if (pickedAttach(); as f) {
+          <div class="upload-picked"><scr-icon name="doc" /> {{ f.name }}<span class="hint">{{ pickedAttachSize() }}</span></div>
+        }
+        @if (uploading()) {
+          <div class="progress-track mt-2" aria-label="上传进度"><div class="progress-fill" style="width: 60%"></div></div>
+          <p class="hint">上传中…</p>
+        }
         <div class="modal__actions">
           <button type="button" class="btn" (click)="closeAttachModal()">取消</button>
+          <button type="button" class="btn btn--primary" [disabled]="!pickedAttach() || uploading()" (click)="uploadAttach()">开始上传</button>
+        </div>
+      </scr-modal>
+    }
+
+    <!-- 插入链接（统一弹窗，替代浏览器 prompt） -->
+    @if (showLinkModal()) {
+      <scr-modal (closed)="closeLinkModal()">
+        <h2>{{ linkExists() ? '编辑链接' : '插入链接' }}</h2>
+        <div class="field">
+          <label>链接地址</label>
+          <input class="input" placeholder="https://…" aria-label="链接地址" [value]="linkUrl()" (input)="linkUrl.set($any($event.target).value)">
+        </div>
+        @if (!linkExists()) {
+          <div class="field">
+            <label>显示文字（留空保持选中文字）</label>
+            <input class="input" placeholder="例如：查看文档" aria-label="链接显示文字" [value]="linkText()" (input)="linkText.set($any($event.target).value)">
+          </div>
+        }
+        <div class="modal__actions">
+          @if (linkExists()) {
+            <button type="button" class="btn btn--danger-text" (click)="unlink()">移除链接</button>
+          }
+          <span class="grow"></span>
+          <button type="button" class="btn" (click)="closeLinkModal()">取消</button>
+          <button type="button" class="btn btn--primary" [disabled]="!linkUrl().trim()" (click)="commitLink()">确定</button>
+        </div>
+      </scr-modal>
+    }
+
+    <!-- 插入状态标签（统一弹窗） -->
+    @if (showStatusModal()) {
+      <scr-modal (closed)="closeStatusModal()">
+        <h2>插入状态标签</h2>
+        <div class="field">
+          <label>状态文字</label>
+          <input class="input" placeholder="例如：进行中 / 已阻塞" aria-label="状态文字" [value]="statusText()" (input)="statusText.set($any($event.target).value)">
+        </div>
+        <div class="field">
+          <label>颜色</label>
+          <div class="row">
+            @for (c of statusColors; track c[0]) {
+              <button type="button" class="color-dot" [attr.aria-label]="c[1]" [style.background]="c[2]"
+                [class.is-picked]="statusColor() === c[0]" (click)="statusColor.set(c[0])"></button>
+            }
+            <span class="hint">{{ statusColorLabel() }}</span>
+          </div>
+        </div>
+        <div class="modal__actions">
+          <button type="button" class="btn" (click)="closeStatusModal()">取消</button>
+          <button type="button" class="btn btn--primary" [disabled]="!statusText().trim()" (click)="commitStatus()">插入</button>
         </div>
       </scr-modal>
     }
@@ -1734,9 +1834,9 @@ export class PageEditPage implements AfterViewInit {
       case 'undo': c().undo().run(); break;
       case 'redo': c().redo().run(); break;
       // ---- 插入 ----
-      case 'link': this.insertLink(); break;
+      case 'link': this.openLinkModal(); break;
       case 'insertTable': c().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(); break;
-      case 'status': this.insertStatus(); break;
+      case 'status': this.openStatusModal(); break;
       case 'details': c().setParagraph().wrapIn('scrDetails', { summary: '点击展开' }).run(); break;
       case 'toc': c().insertContent({ type: 'scrToc' }).run(); break;
       default:
@@ -1808,22 +1908,6 @@ export class PageEditPage implements AfterViewInit {
     else chain.liftListItem(item).run();
   }
 
-  private insertLink(): void {
-    const ed = this.editor();
-    if (!ed) return;
-    const url = globalThis.prompt('链接地址（URL）');
-    if (!url) return;
-    ed.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
-  }
-
-  private insertStatus(): void {
-    const ed = this.editor();
-    if (!ed) return;
-    const text = globalThis.prompt('状态文字（例如：进行中 / 已阻塞）', '进行中');
-    if (!text) return;
-    ed.chain().focus().insertContent({ type: 'status', attrs: { text } }).run();
-  }
-
   /** 事务后刷新激活态渲染（OnPush）。 */
   private bump(): void {
     this.editorTick.update((v) => v + 1);
@@ -1855,24 +1939,69 @@ export class PageEditPage implements AfterViewInit {
     this.commentsOpen.update((v) => !v);
   }
 
-  /* ------------------------------------------------------- 图片 / 附件上传 */
+  /* ------------------------------------------------------- 图片 / 文件上传 */
+  /** 已选文件（选择/拖拽后先回显，点「开始上传」才真正上传） */
+  readonly pickedImage = signal<File | null>(null);
+  readonly pickedAttach = signal<File | null>(null);
+  /** 链接弹窗 */
+  readonly showLinkModal = signal(false);
+  readonly linkUrl = signal('');
+  readonly linkText = signal('');
+  /** 状态标签弹窗 */
+  readonly showStatusModal = signal(false);
+  readonly statusText = signal('进行中');
+  readonly statusColor = signal<'blue' | 'green' | 'red' | 'gray'>('blue');
+  readonly statusColors: ReadonlyArray<readonly ['blue' | 'green' | 'red' | 'gray', string, string]> = [
+    ['blue', '蓝（默认）', '#d0ebff'],
+    ['green', '绿（完成）', '#d3f9d8'],
+    ['red', '红（阻塞）', '#ffdeeb'],
+    ['gray', '灰（停用）', '#e9ecef'],
+  ];
+
+  readonly pickedImageSize = computed(() => this.formatSize(this.pickedImage()?.size ?? 0));
+  readonly pickedAttachSize = computed(() => this.formatSize(this.pickedAttach()?.size ?? 0));
+  readonly statusColorLabel = computed(() => this.statusColors.find((c) => c[0] === this.statusColor())?.[1] ?? '');
+  readonly linkExists = computed(() => {
+    this.editorTick();
+    return !!this.editor()?.isActive('link');
+  });
+
+  private formatSize(bytes: number): string {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
   openImageModal(): void {
+    this.pickedImage.set(null);
     this.showImageModal.set(true);
   }
   closeImageModal(): void {
     this.showImageModal.set(false);
+    this.pickedImage.set(null);
     this.uploading.set(false);
   }
-
-  async onImageFile(e: Event): Promise<void> {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
+  onImagePicked(e: Event): void {
+    const file = (e.target as HTMLInputElement).files?.[0] ?? null;
+    if (file && !file.type.startsWith('image/')) {
       this.ui.toast('请选择图片文件', 'error');
       return;
     }
+    this.pickedImage.set(file);
+    (e.target as HTMLInputElement).value = '';
+  }
+  onImageDrop(e: DragEvent): void {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0] ?? null;
+    if (file && !file.type.startsWith('image/')) {
+      this.ui.toast('请选择图片文件', 'error');
+      return;
+    }
+    this.pickedImage.set(file);
+  }
+  async uploadImage(): Promise<void> {
+    const file = this.pickedImage();
     const pageId = this.ui.pageId();
-    if (!pageId) return;
+    if (!file || !pageId) return;
     this.uploading.set(true);
     const res = await this.store.uploadEditorFile(pageId, file);
     this.uploading.set(false);
@@ -1883,18 +2012,26 @@ export class PageEditPage implements AfterViewInit {
   }
 
   openAttachModal(): void {
+    this.pickedAttach.set(null);
     this.showAttachModal.set(true);
   }
   closeAttachModal(): void {
     this.showAttachModal.set(false);
+    this.pickedAttach.set(null);
     this.uploading.set(false);
   }
-
-  async onAttachFile(e: Event): Promise<void> {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    if (!file) return;
+  onAttachPicked(e: Event): void {
+    this.pickedAttach.set((e.target as HTMLInputElement).files?.[0] ?? null);
+    (e.target as HTMLInputElement).value = '';
+  }
+  onAttachDrop(e: DragEvent): void {
+    e.preventDefault();
+    this.pickedAttach.set(e.dataTransfer?.files?.[0] ?? null);
+  }
+  async uploadAttach(): Promise<void> {
+    const file = this.pickedAttach();
     const pageId = this.ui.pageId();
-    if (!pageId) return;
+    if (!file || !pageId) return;
     this.uploading.set(true);
     const res = await this.store.uploadEditorFile(pageId, file);
     this.uploading.set(false);
@@ -1902,6 +2039,57 @@ export class PageEditPage implements AfterViewInit {
     // 文件不提供在线浏览：一律 download 链接（点击直接下载）
     this.editor()?.chain().focus().insertContent(`<a href="${res.url}" download="${res.fileName}">${res.fileName}</a>`).run();
     this.closeAttachModal();
+    this.bump();
+  }
+
+  /* ------------------------------------------------------- 链接 / 状态（统一弹窗） */
+  openLinkModal(): void {
+    const ed = this.editor();
+    this.linkText.set('');
+    this.linkUrl.set(ed && ed.isActive('link') ? String(ed.getAttributes('link')['href'] ?? '') : '');
+    this.showLinkModal.set(true);
+  }
+  closeLinkModal(): void {
+    this.showLinkModal.set(false);
+  }
+  /** 提交链接：有选区文字 → setLink；无选区且填了显示文字 → 插入新链接。 */
+  commitLink(): void {
+    const ed = this.editor();
+    const url = this.linkUrl().trim();
+    if (!ed || !url) return;
+    const safeUrl = url.replace(/"/g, '%22');
+    const chain = ed.chain().focus().extendMarkRange('link');
+    const text = this.linkText().trim();
+    if (ed.state.selection.empty && text) {
+      chain.insertContent(`<a href="${safeUrl}">${text.replace(/</g, '&lt;')}</a>`).run();
+    } else {
+      chain.setLink({ href: url }).run();
+    }
+    this.closeLinkModal();
+    this.bump();
+  }
+  unlink(): void {
+    const ed = this.editor();
+    if (!ed) return;
+    ed.chain().focus().extendMarkRange('link').unsetLink().run();
+    this.closeLinkModal();
+    this.bump();
+  }
+
+  openStatusModal(): void {
+    this.statusText.set('进行中');
+    this.statusColor.set('blue');
+    this.showStatusModal.set(true);
+  }
+  closeStatusModal(): void {
+    this.showStatusModal.set(false);
+  }
+  commitStatus(): void {
+    const ed = this.editor();
+    const text = this.statusText().trim();
+    if (!ed || !text) return;
+    ed.chain().focus().insertContent({ type: 'status', attrs: { text, color: this.statusColor() } }).run();
+    this.closeStatusModal();
     this.bump();
   }
 

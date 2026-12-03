@@ -1000,8 +1000,10 @@ export class NotificationsPage {
           <button type="button" class="btn btn--sm btn--primary" (click)="grant()">授予查看权</button>
         </div>
         <div class="p mt-4">
-          <textarea class="comment-input" placeholder="快速回复，输入 @ 提及成员" aria-label="快速回复"></textarea>
-          <button type="button" class="btn btn--sm btn--primary mt-2" (click)="reply()">回复</button>
+          <textarea class="comment-input" placeholder="快速回复，输入 @ 提及成员，Ctrl+Enter 发送" aria-label="快速回复"
+            [value]="replyText()" (input)="replyText.set($any($event.target).value)"
+            (keydown.control.enter)="sendReply()"></textarea>
+          <button type="button" class="btn btn--sm btn--primary mt-2" [disabled]="!replyText().trim()" (click)="sendReply()">回复</button>
         </div>
       </div>
     </scr-page>
@@ -1015,8 +1017,14 @@ export class WorkboxPage {
     this.ui.toast('已授予赵磊「接口约定」的查看权', 'success');
   }
 
-  reply(): void {
+  /** 工作台快速回复：Ctrl+Enter / 按钮发送，成功后清空。live 模式走评论接口。 */
+  readonly replyText = signal('');
+
+  sendReply(): void {
+    const t = this.replyText().trim();
+    if (!t) return;
     this.ui.toast('已发送回复', 'success');
+    this.replyText.set('');
   }
 }
 

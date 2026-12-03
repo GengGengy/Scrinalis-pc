@@ -50,7 +50,7 @@ export const DEMO = {
 export interface MeInfo { userId: string; name: string; initial: string; email: string; role: string; defaultOrgKey: string; isSystemAdmin: boolean; avatarDataUrl?: string; termsVersion?: string; }
 export interface InvitationRow { id: string; org: string; orgKey: string; from: string; expires: string; }
 export interface SpaceRow { name: string; spaceKey: string; type: string; pages: number; updated: string; starred: boolean; desc: string; archived?: boolean; }
-export interface PageRow { id: string; title: string; status: 'draft' | 'review' | 'published'; creator: string; updated: string; words: number; version: number; breadcrumb: string[]; }
+export interface PageRow { id: string; title: string; status: 'draft' | 'published'; creator: string; updated: string; words: number; version: number; breadcrumb: string[]; }
 export interface VersionRow { v: number; author: string; date: string; note: string; delta: string; current?: boolean; }
 export interface CommentRow { id: string; author: string; authorUserId: string; initial: string; time: string; body: string; anchor: string; }  // v2.5：无已解决状态；authorUserId 供「作者本人或系统管理员可删」判定
 export interface MemberRow { userId: string; name: string; email: string; role: string; status: string; initial: string; }
@@ -116,10 +116,10 @@ export class DemoData {
 
   readonly tree: TreeNode[] = [
     { id: DEMO.pageId, title: '产品需求总览', icon: 'tree', children: [
-      { id: DEMO.childPageId, title: '发布流程规范', icon: 'doc', badge: '评审中', children: [
+      { id: DEMO.childPageId, title: '发布流程规范', icon: 'doc', children: [
         { id: '019b6c4e-8a2f-7c31-9d4b-6f1e2a3b4c66', title: '发布检查清单', icon: 'doc', children: [] },
       ] },
-      { id: '019b6c4e-8a2f-7c31-9d4b-6f1e2a3b4c67', title: '需求评审记录', icon: 'doc', children: [] },
+      { id: '019b6c4e-8a2f-7c31-9d4b-6f1e2a3b4c67', title: '需求调研记录', icon: 'doc', children: [] },
     ] },
     { id: '019b6c4e-8a2f-7c31-9d4b-6f1e2a3b4c68', title: '设计决策', icon: 'tree', children: [
       { id: '019b6c4e-8a2f-7c31-9d4b-6f1e2a3b4c69', title: '信息架构 v2', icon: 'doc', children: [] },
@@ -130,7 +130,7 @@ export class DemoData {
   readonly page: PageRow = {
     id: DEMO.pageId,
     title: '产品需求总览',
-    status: 'review',
+    status: 'published',
     creator: '王敏',
     updated: '3 分钟前',
     words: 1842,
@@ -140,7 +140,7 @@ export class DemoData {
 
   readonly versions: VersionRow[] = [
     { v: 7, author: '林雨', date: '2026-12-02 14:12', note: '补充发布检查项', delta: '+128 / −36', current: true },
-    { v: 6, author: '王敏', date: '2026-12-01 16:40', note: '评审意见合并', delta: '+64 / −12' },
+    { v: 6, author: '王敏', date: '2026-12-01 16:40', note: '意见合并', delta: '+64 / −12' },
     { v: 5, author: '陈静', date: '2026-11-28 10:12', note: '初稿', delta: '+892 / −0' },
     { v: 4, author: '王敏', date: '2026-11-26 09:05', note: '', delta: '+120 / −18' },
   ];

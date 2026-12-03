@@ -42,7 +42,7 @@ export interface PageSummary {
   id: string;
   title: string;
   spaceId: string;
-  status: 'draft' | 'review' | 'published';
+  status: 'draft' | 'published'  // v2.5：无评审;
   version: number;
   updatedAt: string;
   updatedBy: string;

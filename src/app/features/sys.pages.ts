@@ -16,7 +16,7 @@ import { UiState } from '../core/ui-state.service';
 const ORG_STATUS_BADGE: Record<string, { label: string; kind: string }> = {
   Active: { label: '正常', kind: 'published' },
   Suspended: { label: '已暂停', kind: 'danger' },
-  ReadOnly: { label: '只读', kind: 'review' },
+  ReadOnly: { label: '只读', kind: 'neutral' },
   Provisioning: { label: '初始化中', kind: 'neutral' },
 };
 
